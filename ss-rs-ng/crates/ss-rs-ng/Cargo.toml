@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 description = "ScanSoft 2004 and RealSpeak Solo v4 2006 Tom, natively: text in, WAV out"
 
+[lib]
+name = "ss_rs_ng"
+path = "src/lib.rs"
+
 [[bin]]
 name = "ss-rs-ng"
 path = "src/main.rs"

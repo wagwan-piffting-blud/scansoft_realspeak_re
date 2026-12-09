@@ -1,0 +1,3 @@
+[submodule "ss-rs-ng/ttsbuild"]
+	path = ss-rs-ng/ttsbuild
+	url = https://github.com/wagwan-piffting-blud/ttsbuild.git

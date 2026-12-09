@@ -1,0 +1,11 @@
+<SCANSOFT>
+<VERSION>SSFT_1.0</VERSION>
+<HEADER>
+  <COMPTYPE>CONV</COMPTYPE>
+  <VERSION>4.0</VERSION>
+  <NAME>SAPI 5 phoneme conversion Mexican Spanish</NAME>
+  <BROKERSTRING>conv/sapi5/spm</BROKERSTRING>
+  <COMPONENT>components\conv\sapi5_conv_spm.dat</COMPONENT>
+  <MANUFACTURER>ScanSoft</MANUFACTURER>
+</HEADER>
+</SCANSOFT>

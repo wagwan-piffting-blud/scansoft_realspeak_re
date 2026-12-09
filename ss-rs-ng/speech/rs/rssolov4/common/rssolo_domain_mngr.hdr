@@ -1,0 +1,11 @@
+<SCANSOFT>
+<VERSION>SSFT_1.0</VERSION>
+<HEADER>
+  <COMPTYPE>DOMAIN_MNGR</COMPTYPE>
+  <NAME>Domain Manager</NAME>
+  <BROKERSTRING>domain_mngr</BROKERSTRING>
+  <VERSION>4.0</VERSION>
+  <COMPONENT>components\common\domain_mngr.dll</COMPONENT>
+  <GETINTERFACE>domain_mngr_GetInterface</GETINTERFACE>
+</HEADER>
+</SCANSOFT>

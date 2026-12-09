@@ -1,0 +1,10 @@
+<SCANSOFT>
+<VERSION>SSFT_1.0</VERSION>
+<HEADER>
+ <COMPTYPE>CONV</COMPTYPE>
+ <VERSION>4.0</VERSION>
+ <NAME>SAPI 5 phoneme conversion American English</NAME> 
+ <BROKERSTRING>conv/sapi5/enu</BROKERSTRING>
+ <COMPONENT>components\conv\sapi5_conv_enu.dat</COMPONENT>
+ </HEADER>
+</SCANSOFT>

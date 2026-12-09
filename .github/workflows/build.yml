@@ -1,0 +1,43 @@
+# Builds all 8 targets of ss-rs-ng, and the ss-rs-ng GUI's installers
+# (Windows x64, Linux amd64 and arm64, macOS universal), on every push and
+# pull request; every push to main is also signed, notarized and released as
+# vYYYY.MM.DD. The steps are in wagwan-piffting-blud/ttsbuild, which ss-rs-ng/
+# carries as its ttsbuild submodule; that repo's engine.yml lists the secrets
+# it needs.
+#
+# Every binary carries both Toms: ss-rs-ng/speech/rs and speech/ss, the files
+# the engines open, are in the repo, and crates/ss-rs-ng-voice bakes them by
+# default. The check renders from them too, so it runs here: every Linux and
+# Windows binary against windows-amd64, byte for byte, and on the Mac both
+# slices against each other.
+#
+# Every target compiles crates/ss-rs-ng-eng: 52 MB of translated Rust.
+# `parallel` builds each target in a job of its own and checks them together
+# after; `sccache` keeps rustc's output between runs, so a push that leaves
+# the engine alone does not compile it again.
+name: build
+
+on:
+    push:
+        branches: [main]
+    pull_request:
+    workflow_dispatch:
+
+permissions:
+    contents: write
+
+concurrency:
+    group: build-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+    cancel-in-progress: true
+
+jobs:
+    build:
+        uses: wagwan-piffting-blud/ttsbuild/.github/workflows/engine.yml@main
+        with:
+            dir: ss-rs-ng
+            check: true
+            mac_check: true
+            parallel: true
+            sccache: true
+            gui_dir: ss-rs-ng/gui
+        secrets: inherit

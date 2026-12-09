@@ -1,0 +1,15 @@
+# The context is ss-rs-ng; send the sources, the file lists and speech/.
+.git
+target
+dist
+build
+notes
+oracle
+tools
+ttsbuild
+gui/target
+gui/dist
+gui/gen
+**/__pycache__
+**/*.wav
+.ssrsng_bake

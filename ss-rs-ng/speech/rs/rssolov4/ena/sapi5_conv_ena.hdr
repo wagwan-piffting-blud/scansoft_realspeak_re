@@ -1,0 +1,11 @@
+<SCANSOFT>
+<VERSION>SSFT_1.0</VERSION>
+<HEADER>
+  <COMPTYPE>CONV</COMPTYPE>
+  <VERSION>4.0</VERSION>
+  <NAME>SAPI 5 phoneme conversion Australian English</NAME>
+  <BROKERSTRING>conv/sapi5/ena</BROKERSTRING>
+  <COMPONENT>components\conv\sapi5_conv_ena.dat</COMPONENT>
+  <MANUFACTURER>ScanSoft</MANUFACTURER>
+</HEADER>
+</SCANSOFT>

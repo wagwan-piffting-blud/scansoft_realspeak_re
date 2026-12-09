@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>ss-rs-ng</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <nav id="markup" aria-label="Control sequences">
+        <div class="menu" data-title="Speed"></div>
+        <div class="menu" data-title="Volume"></div>
+        <div class="menu" data-title="Pause"></div>
+        <div class="menu" data-title="Read As"></div>
+        <div class="menu" data-title="Phonetic"></div>
+    </nav>
+
+    <textarea id="text" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"
+              aria-label="Text to speak"
+              placeholder="Type or paste text. Control sequences start with ⎋ (⎋\pause=500\, ⎋\rate=70\, ⎋/+t$.'me&I.to&U⎋/+ …); the menus above insert them at the caret or around the selection."></textarea>
+
+    <section id="controls">
+        <div class="row">
+            <label for="source">Voice</label>
+            <select id="source" class="grow"></select>
+            <button type="button" id="addBtn" title="A RealSpeak Solo v4 or ScanSoft 2004 install, or its speech folder">Voice Files…</button>
+        </div>
+        <div class="row">
+            <label for="speed">Speed</label>
+            <input type="range" id="speed" min="1" max="100" step="1"
+                   title="The engine's \rate=: 50 is the voice as recorded, 100 about 2.5 times as fast">
+            <input type="number" id="speedN" min="1" max="100" step="1" aria-label="Speed value">
+            <span class="unit"></span>
+        </div>
+        <div class="row">
+            <label for="volume">Volume</label>
+            <input type="range" id="volume" min="0" max="100" step="1"
+                   title="The engine's \vol=; the default is what the voice's SAPI driver sends">
+            <input type="number" id="volumeN" min="0" max="100" step="1" aria-label="Volume value">
+            <span class="unit"></span>
+        </div>
+    </section>
+
+    <footer>
+        <div class="bar">
+            <button type="button" id="phonemesBtn">Phonetic…</button>
+            <button type="button" id="defaultsBtn">Defaults</button>
+            <span class="grow"></span>
+            <span id="spinner" hidden></span>
+            <select id="format" aria-label="File format" title="Format for Save to File"></select>
+            <button type="button" id="saveBtn" title="Ctrl/⌘ S">Save to File…</button>
+            <button type="button" id="stopBtn" title="Ctrl/⌘ .">Stop</button>
+            <button type="button" id="speakBtn" class="primary" title="Ctrl/⌘ Enter">Speak</button>
+        </div>
+        <div id="status" role="status" aria-live="polite"></div>
+    </footer>
+
+    <dialog id="builder" aria-labelledby="builderCaption">
+        <form method="dialog">
+            <p class="caption" id="builderCaption">Pronunciation — L&amp;H phones; syllables separated by “.”, a stressed one starting with '</p>
+            <input type="text" id="phField" spellcheck="false" autocomplete="off" placeholder="e.g. t$.'me&amp;I.to&amp;U"
+                   aria-label="Phones">
+            <p id="readsAs"> </p>
+            <p id="phStatus"> </p>
+            <div class="stressRow">
+                <button type="button" id="sylItem" title="Start a new unstressed syllable">New Syllable .</button>
+                <button type="button" id="stressItem" title="Start a new stressed syllable">New Stressed Syllable '</button>
+            </div>
+            <p class="caption">Consonants</p>
+            <div class="grid" data-kind="c"></div>
+            <p class="caption">Vowels</p>
+            <div class="grid" data-kind="v"></div>
+            <p class="caption">Diphthongs</p>
+            <div class="grid" data-kind="d"></div>
+            <div class="bar">
+                <button type="button" id="phRemove">Remove Last</button>
+                <button type="button" id="phClear">Clear</button>
+                <button type="button" id="phPreview">▶ Preview</button>
+                <span class="grow"></span>
+                <button type="button" id="phCancel">Cancel</button>
+                <button type="button" id="phCommit" class="primary">Insert</button>
+            </div>
+        </form>
+    </dialog>
+
+    <dialog id="confirm" aria-labelledby="confirmTitle">
+        <form method="dialog">
+            <h2 id="confirmTitle"></h2>
+            <p id="confirmBody"></p>
+            <div class="bar">
+                <span class="grow"></span>
+                <button value="cancel">Cancel</button>
+                <button value="ok" id="confirmOk" class="primary"></button>
+            </div>
+        </form>
+    </dialog>
+
+    <script src="phonemes.js"></script>
+    <script src="app.js"></script>
+</body>
+</html>

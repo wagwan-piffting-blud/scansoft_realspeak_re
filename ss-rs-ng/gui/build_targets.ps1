@@ -1,0 +1,167 @@
+# Build the ss-rs-ng GUI for every shipping target and collect the installers
+# into one folder.
+#
+#     pwsh -File build_targets.ps1
+#     pwsh -File build_targets.ps1 -Only linux-arm64
+#     pwsh -File build_targets.ps1 -Flavor voiceless
+#     pwsh -File build_targets.ps1 -Flavor both -Dist /mnt/d/drop
+#     pwsh -File build_targets.ps1 -Arm64Host ""   # arm64 here: native on arm64, else qemu (slow)
+#
+# -Flavor full builds both Toms in from ../speech, as the CLI does; voiceless
+# (SSRSNG_BAKE=none) carries no voice files, and the app finds them in a
+# folder the user picks, a RealSpeak Solo v4 or NextUp ScanSoft install, or
+# $SSRSNG_SPEECH. Voiceless installers are named ss-rs-ng-voiceless_*, so
+# both flavors can share a dist folder.
+#
+# Unlike the CLI, the GUI cannot be cross-built: Tauri links each platform's
+# own webview (WebView2, webkitgtk, WKWebView). So each target builds where
+# that webview lives:
+#
+#   windows-amd64    a Windows host, cargo tauri build     NSIS setup .exe + .msi
+#   linux-amd64      this host's Docker, linux/Dockerfile  .deb + .AppImage
+#   linux-arm64      the Pi 5's Docker over ssh://         .deb + .AppImage
+#   macos-universal  the Mac over ssh, build_macos.sh      signed, notarized .dmg
+#
+# windows-amd64 is skipped anywhere but Windows (WiX, for the .msi, runs only
+# there); CI builds it on a Windows runner (ttsbuild's engine.yml), as it
+# builds each of the others on a runner of its own.
+#
+# The Linux builds send ss-rs-ng as context (minus its build output, notes and
+# oracle; speech/ included) and bring the bundles back with --output, so
+# nothing has to be synced to the Pi. The Mac sees this folder over NFS and
+# writes its .dmg straight into gui/dist; it asks for the login keychain
+# password (codesign needs it unlocked).
+
+param(
+    [string]$Only = "",
+    [ValidateSet("full", "voiceless", "both")]
+    [string]$Flavor = "full",
+    [string]$Dist = "",
+    [switch]$NoDist,
+    [string]$Arm64Host = "wags@192.168.1.250",
+    [string]$MacHost = "wags@192.168.1.86",
+    [string]$MacGui = "/Users/wags/mnt/wags-desktop-documents/ssrs_re/ss-rs-ng/gui"
+)
+
+$ErrorActionPreference = "Stop"
+$gui = $PSScriptRoot
+$root = Split-Path $gui -Parent
+$guiDist = Join-Path $gui "dist"
+if (-not $Dist) { $Dist = $guiDist }
+if (-not (Test-Path $Dist)) { New-Item -ItemType Directory -Path $Dist | Out-Null }
+$distFull = (Resolve-Path $Dist).Path
+$onArm64 = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq "Arm64"
+
+$flavors = if ($Flavor -eq "both") { @("full", "voiceless") } else { @($Flavor) }
+
+$targets = @(
+    @{ n = "windows-amd64";   note = "Windows 10/11 x64 (WebView2)" },
+    @{ n = "linux-amd64";     note = "64-bit Linux PC, glibc 2.35+" },
+    @{ n = "linux-arm64";     note = "Raspberry Pi 4/5, 64-bit OS, glibc 2.35+" },
+    @{ n = "macos-universal"; note = "Apple silicon + Intel, macOS 11+" }
+)
+
+# Tauri names every bundle ss-rs-ng_<version>_...; a voiceless one becomes
+# ss-rs-ng-voiceless_<version>_... on the way into dist.
+function Collect($files) {
+    foreach ($f in $files) {
+        $name = $f.Name
+        if ($script:fl -eq "voiceless" -and $name -like "ss-rs-ng_*") {
+            $name = "ss-rs-ng-voiceless_" + $name.Substring(9)
+        }
+        $shown = $name
+        if ($NoDist) {
+            $shown = $f.FullName
+        } else {
+            Copy-Item $f.FullName (Join-Path $distFull $name) -Force
+        }
+        $script:built += [pscustomobject]@{
+            Target = $script:cur; Flavor = $script:fl; Name = $shown; MB = [math]::Round($f.Length / 1MB)
+        }
+    }
+}
+
+function Build-Linux($arch, $dockerHost) {
+    $tmp = Join-Path ([System.IO.Path]::GetTempPath()) "ss-rs-ng-gui-$arch-$([guid]::NewGuid().ToString('N'))"
+    $argv = @()
+    if ($dockerHost) { $argv += @("-H", "ssh://$dockerHost") }
+    $argv += @("build", "--platform", "linux/$arch", "--build-arg", "FLAVOR=$script:fl",
+               "-f", (Join-Path $gui "linux/Dockerfile"),
+               "--output", "type=local,dest=$tmp", $root)
+    & docker @argv
+    if ($LASTEXITCODE -ne 0) { throw "docker build for linux/$arch ($script:fl) failed" }
+    Collect (Get-ChildItem $tmp -File)
+    Remove-Item $tmp -Recurse -Force
+}
+
+$built = @()
+foreach ($x in $targets) {
+    if ($Only -and $x.n -ne $Only) { continue }
+    foreach ($fl in $flavors) {
+        $cur = $x.n
+        Write-Host ""
+        Write-Host "=== $($x.n), $fl " -NoNewline
+        Write-Host "($($x.note))" -ForegroundColor DarkGray
+
+        switch ($x.n) {
+            "windows-amd64" {
+                if (-not $IsWindows) {
+                    if ($Only) { throw "windows-amd64 builds only on Windows; CI's Windows runner builds it" }
+                    Write-Host "  skipped: builds only on Windows; CI's Windows runner builds it" -ForegroundColor Yellow
+                    continue
+                }
+                $bundle = Join-Path $gui "target/release/bundle"
+                # stale installers of the other flavor must not be collected
+                if (Test-Path $bundle) { Remove-Item $bundle -Recurse -Force }
+                $env:SSRSNG_BAKE = if ($fl -eq "full") { "rs,ss" } else { "none" }
+                Push-Location $gui
+                try {
+                    & cargo tauri build --bundles nsis,msi
+                    if ($LASTEXITCODE -ne 0) { throw "windows-amd64 ($fl) failed" }
+                    # the renderer is the same executable started with --render
+                    if ($fl -eq "full") {
+                        $exe = Join-Path $gui "target/release/ss-rs-ng-gui.exe"
+                        $n = ("Testing one two three." | & $exe --render realspeak 100 50 | Measure-Object -Character).Characters
+                        if ($LASTEXITCODE -ne 0 -or $n -lt 1000) { throw "windows-amd64: the built app does not render" }
+                    }
+                } finally {
+                    Pop-Location
+                }
+                $files = @(Get-ChildItem (Join-Path $bundle "nsis") -Filter "*.exe") +
+                         @(Get-ChildItem (Join-Path $bundle "msi") -Filter "*.msi")
+                Collect $files
+            }
+            "linux-amd64" {
+                Build-Linux "amd64" ""
+            }
+            "linux-arm64" {
+                if (-not $Arm64Host -and -not $onArm64) {
+                    Write-Host "  no -Arm64Host: building under qemu on this host's Docker, expect hours" -ForegroundColor Yellow
+                }
+                Build-Linux "arm64" $Arm64Host
+            }
+            "macos-universal" {
+                $envs = if ($fl -eq "voiceless") { "VOICELESS=1 " } else { "" }
+                # Start-Process gives ssh this terminal outright, so the
+                # keychain prompt always shows.
+                $ssh = Start-Process ssh -NoNewWindow -Wait -PassThru -ArgumentList @("-t", $MacHost,
+                    "`"security unlock-keychain ~/Library/Keychains/login.keychain-db && cd '$MacGui' && $($envs)bash build_macos.sh`"")
+                if ($ssh.ExitCode -ne 0) { throw "macos-universal ($fl) failed" }
+                # build_macos.sh names it itself and writes it into gui/dist over NFS
+                $prefix = if ($fl -eq "voiceless") { "ss-rs-ng-voiceless_" } else { "ss-rs-ng_" }
+                $dmg = Get-ChildItem $guiDist -Filter "$($prefix)*_universal.dmg" |
+                    Sort-Object LastWriteTime | Select-Object -Last 1
+                if ($guiDist -ne $distFull -and -not $NoDist) {
+                    Copy-Item $dmg.FullName (Join-Path $distFull $dmg.Name) -Force
+                }
+                $built += [pscustomobject]@{
+                    Target = $cur; Flavor = $fl; Name = $dmg.Name; MB = [math]::Round($dmg.Length / 1MB)
+                }
+            }
+        }
+    }
+}
+
+Write-Host ""
+$built | Format-Table Target, Flavor, Name, MB -AutoSize
+if (-not $NoDist) { Write-Host "collected into $distFull" -ForegroundColor Green }
