@@ -322,6 +322,7 @@ impl Cpu {
     /// Group 2 by its ModRM `reg` field: rol ror rcl rcr shl shr sal sar.
     /// The count is masked to five bits for every size, as `do_shift` does,
     /// and a zero count leaves the flags alone.
+    #[inline]
     pub fn shift(&mut self, op: u32, v: u32, cnt: u32, sz: usize) -> u32 {
         let m = SZMASK[sz];
         let sign = SIGN[sz];
@@ -827,6 +828,18 @@ pub const THUNK_END: u32 = 0x7110_0000;
 /// leaves the result in EAX (or ST0) and returns with [`Cpu::ret`].
 pub trait Host {
     fn import(&mut self, k: u32, c: &mut Cpu, m: &mut Mem);
+
+    /// An indirect transfer to `pc`, which is neither translated code nor a
+    /// host thunk: code the host loaded at run time, entered as a call.
+    fn foreign(&mut self, _c: &mut Cpu, _m: &mut Mem, pc: u32) {
+        no_code(pc)
+    }
+
+    /// Any indirect transfer out of translated code: the pack's dispatcher,
+    /// which the crates holding the functions cannot name themselves.
+    fn indirect(&mut self, _c: &mut Cpu, _m: &mut Mem, pc: u32) {
+        no_code(pc)
+    }
 }
 
 pub struct NoHost;

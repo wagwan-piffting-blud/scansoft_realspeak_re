@@ -80,3 +80,84 @@ pub fn map(m: &mut Mem, file: &[u8], base: u32) -> Result<Image, String> {
     m.w32(base + lfanew as u32 + 52, base);
     Ok(Image { size, entry_rva })
 }
+
+/// A data directory of the image mapped at `base`: (VA, size), or None
+/// when it is empty.
+fn data_dir(m: &Mem, base: u32, k: u32) -> Option<(u32, u32)> {
+    let opt = base + m.r32(base + 0x3c) + 24;
+    let (rva, size) = (m.r32(opt + 96 + 8 * k), m.r32(opt + 96 + 8 * k + 4));
+    (rva != 0 && size != 0).then_some((base + rva, size))
+}
+
+fn cstr(m: &Mem, va: u32) -> String {
+    let mut s = Vec::new();
+    for k in 0..256 {
+        let b = m.r8(va + k);
+        if b == 0 {
+            break;
+        }
+        s.push(b);
+    }
+    String::from_utf8_lossy(&s).into_owned()
+}
+
+/// The named and the ordinal exports of the image mapped at `base`, as VAs.
+pub fn exports(m: &Mem, base: u32) -> (Vec<(String, u32)>, Vec<(u16, u32)>) {
+    let (mut named, mut ordinals) = (Vec::new(), Vec::new());
+    let Some((dir, _)) = data_dir(m, base, 0) else { return (named, ordinals) };
+    let ord_base = m.r32(dir + 16);
+    let (nfun, nname) = (m.r32(dir + 20), m.r32(dir + 24));
+    let (funs, names, ords) = (base + m.r32(dir + 28), base + m.r32(dir + 32), base + m.r32(dir + 36));
+    for k in 0..nfun.min(0x10000) {
+        let rva = m.r32(funs + 4 * k);
+        if rva != 0 {
+            ordinals.push(((ord_base + k) as u16, base + rva));
+        }
+    }
+    for k in 0..nname.min(0x10000) {
+        let name = cstr(m, base + m.r32(names + 4 * k));
+        let idx = m.r16(ords + 2 * k) as u32;
+        let rva = m.r32(funs + 4 * idx);
+        if rva != 0 {
+            named.push((name, base + rva));
+        }
+    }
+    (named, ordinals)
+}
+
+/// One import of a mapped image: its IAT slot, the DLL (lower-case), and
+/// the name or, for an import by ordinal, None and the ordinal.
+pub struct Import {
+    pub slot: u32,
+    pub dll: String,
+    pub name: Option<String>,
+    pub ordinal: u16,
+}
+
+pub fn imports(m: &Mem, base: u32) -> Vec<Import> {
+    let mut out = Vec::new();
+    let Some((dir, size)) = data_dir(m, base, 1) else { return out };
+    let mut d = dir;
+    while d + 20 <= dir + size.max(20) {
+        let (oft, name, ft) = (m.r32(d), m.r32(d + 12), m.r32(d + 16));
+        if name == 0 && ft == 0 {
+            break;
+        }
+        let dll = cstr(m, base + name).to_ascii_lowercase();
+        let lookup = if oft != 0 { oft } else { ft };
+        for k in 0..0x4000 {
+            let e = m.r32(base + lookup + 4 * k);
+            if e == 0 {
+                break;
+            }
+            let slot = base + ft + 4 * k;
+            if e & 0x8000_0000 != 0 {
+                out.push(Import { slot, dll: dll.clone(), name: None, ordinal: e as u16 });
+            } else {
+                out.push(Import { slot, dll: dll.clone(), name: Some(cstr(m, base + e + 2)), ordinal: 0 });
+            }
+        }
+        d += 20;
+    }
+    out
+}

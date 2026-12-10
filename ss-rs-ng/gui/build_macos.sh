@@ -70,7 +70,7 @@ fi
 exe="$app/Contents/MacOS/ss-rs-ng-gui"
 for a in arm64 x86_64; do
     if [ -n "${VOICELESS:-}" ]; then
-        if printf 'Testing.' | arch -$a "$exe" --render realspeak 100 50 2>&1 >/dev/null | grep -q "does not carry"; then
+        if printf 'Testing.' | arch -$a "$exe" --render realspeak Tom 100 50 2>&1 >/dev/null | grep -q "not built in"; then
             echo "$a slice runs (no voice built in)"
         else
             echo "$a slice did not start" >&2
@@ -78,7 +78,7 @@ for a in arm64 x86_64; do
         fi
         continue
     fi
-    n=$(printf 'Testing one two three.' | arch -$a "$exe" --render realspeak 100 50 | wc -c)
+    n=$(printf 'Testing one two three.' | arch -$a "$exe" --render realspeak Tom 100 50 | wc -c)
     [ "$n" -gt 10000 ] || { echo "$a slice rendered $n bytes" >&2; exit 1; }
     echo "$a slice renders: $n bytes"
 done

@@ -1,7 +1,12 @@
 /* rs_native: drive the vendor rssoloapi.dll in-process (32-bit) and write PCM.
  * Dev-time truth for the ss-rs-ng oracle; never part of the shipped engine.
  *
- *   rs_native.exe <speech_dir> <voice> <out.wav> "<text>" [product] [khz] [apiid=num ...]
+ *   rs_native.exe <speech_dir> <voice> <out.wav> "<text>" [product] [khz] [apiid=value ...]
+ *
+ * A value that is not a number is a string parameter (0x40=Spanish sets the
+ * language), and an apiid already in the list replaces that entry. Text
+ * written @path is that file's bytes, as they are: a command line would be
+ * converted to the ANSI code page on the way in.
  */
 #include <windows.h>
 #include <psapi.h>
@@ -132,6 +137,25 @@ int main(int argc, char **argv)
     voice = argv[2];
     out = argv[3];
     text = argv[4];
+    if (text[0] == '@') {
+        FILE *tf = fopen(text + 1, "rb");
+        long n;
+        char *buf;
+        if (!tf) {
+            fprintf(stderr, "cannot read %s\n", text + 1);
+            return 2;
+        }
+        fseek(tf, 0, SEEK_END);
+        n = ftell(tf);
+        fseek(tf, 0, SEEK_SET);
+        buf = calloc((size_t)n + 1, 1);
+        if (fread(buf, 1, (size_t)n, tf) != (size_t)n) {
+            fprintf(stderr, "cannot read %s\n", text + 1);
+            return 2;
+        }
+        fclose(tf);
+        text = buf;
+    }
     product = argc > 5 ? argv[5] : "RealSpeak Solo v4.0";
     khz = argc > 6 ? (u32)atoi(argv[6]) : 22;
 
@@ -167,13 +191,29 @@ int main(int argc, char **argv)
     params[2].id = 0x01;
     params[2].v.num = (u16)khz;
     nparams = 3;
-    for (i = 7; i < argc && nparams < 16; i++) {
+    for (i = 7; i < argc; i++) {
         char *eq = strchr(argv[i], '=');
+        char *end;
+        u32 id, num;
+        u16 k;
         if (!eq) continue;
-        params[nparams].id = (u32)strtoul(argv[i], NULL, 0);
-        params[nparams].v.num = (u16)strtoul(eq + 1, NULL, 0);
-        printf("param 0x%x = %u\n", params[nparams].id, params[nparams].v.num);
-        nparams++;
+        id = (u32)strtoul(argv[i], NULL, 0);
+        num = (u32)strtoul(eq + 1, &end, 0);
+        for (k = 0; k < nparams && params[k].id != id; k++) {
+        }
+        if (k == nparams) {
+            if (nparams == 16) continue;
+            nparams++;
+        }
+        memset(&params[k], 0, sizeof(params[k]));
+        params[k].id = id;
+        if (*end || end == eq + 1) {
+            strncpy(params[k].v.str, eq + 1, sizeof(params[k].v.str) - 1);
+            printf("param 0x%x = \"%s\"\n", id, params[k].v.str);
+        } else {
+            params[k].v.num = (u16)num;
+            printf("param 0x%x = %u\n", id, num);
+        }
     }
     r = p_setparams(hinst[0], (u32)(size_t)hinst[1], params, nparams);
     printf("ssft_ttsSetParamList -> %08x\n", r);

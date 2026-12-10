@@ -1,16 +1,19 @@
-//! Bake a pack's voice files into the binary, so a deployment is one file.
+//! Bake voices' files into the binary, so a deployment is one file.
 //!
 //! ```text
-//! SSRSNG_BAKE=rs | ss | rs,ss | none   which packs                    [rs,ss]
-//! SSRSNG_RS_SPEECH / SSRSNG_SS_SPEECH  their `speech` directories
-//!                                      [speech/rs, speech/ss in ss-rs-ng]
+//! SSRSNG_BAKE=rs,ss | rs:isabel,rs:tom | rs:* | none       which voices  [rs,ss]
+//! SSRSNG_RS_SPEECH / SSRSNG_SS_SPEECH  their `speech` directories, relative
+//!                                      to ss-rs-ng   [speech/rs, speech/ss]
 //! ```
 //!
-//! What gets baked is `xlate/<pack>_files.txt`: every file the engine opens,
-//! as recorded by `xtask engcorpus --files`; `speech/<pack>` holds exactly
-//! those (`tools/speech_subset.py`). With SSRSNG_BAKE=none (or set but
-//! empty) the crate builds with empty trees and the binary needs `--speech`.
+//! An entry is `<pack>:<voice>`; a bare pack is its Tom, and `<pack>:*`
+//! every voice it has a list for. What gets baked for a pack is the union of
+//! its voices' `xlate/<pack>_<voice>_files.txt`: every file the engine opens
+//! with that voice, as `xtask files` records it; `speech/<pack>` holds them
+//! (`tools/speech_subset.py`). With SSRSNG_BAKE=none (or set but empty) the
+//! crate builds with empty trees and the binary needs `--speech`.
 
+use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -32,33 +35,72 @@ fn find_ci(root: &Path, rel: &str) -> Option<PathBuf> {
     Some(p)
 }
 
-fn tree(pack: &str, ng: &Path, bake: &[String]) -> String {
+/// The voices of `pack` that have a file list.
+fn listed(pack: &str, ng: &Path) -> Vec<String> {
+    let prefix = format!("{pack}_");
+    let mut out: Vec<String> = fs::read_dir(ng.join("xlate"))
+        .expect("reading xlate/")
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            n.strip_prefix(&prefix)?.strip_suffix("_files.txt").map(str::to_string)
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+fn tree(pack: &str, ng: &Path, bake: &[(String, String)]) -> String {
     let name = pack.to_ascii_uppercase();
-    if !bake.iter().any(|b| b == pack) {
+    let mut voices: Vec<String> = Vec::new();
+    for (p, v) in bake {
+        if p != pack {
+            continue;
+        }
+        if v == "*" {
+            voices.extend(listed(pack, ng));
+        } else {
+            voices.push(v.clone());
+        }
+    }
+    voices.sort();
+    voices.dedup();
+    if voices.is_empty() {
         return format!("pub static {name}: Tree = &[];\n");
     }
     let var = format!("SSRSNG_{name}_SPEECH");
     println!("cargo:rerun-if-env-changed={var}");
     let speech = env::var_os(&var)
-        .map(PathBuf::from)
+        .map(|v| ng.join(v))
         .unwrap_or_else(|| ng.join("speech").join(pack));
-    let list_path = ng.join("xlate").join(format!("{pack}_files.txt"));
-    println!("cargo:rerun-if-changed={}", list_path.display());
-    let list = fs::read_to_string(&list_path).expect("reading the file list");
+    let mut files: BTreeSet<String> = BTreeSet::new();
+    for v in &voices {
+        let list_path = ng.join("xlate").join(format!("{pack}_{v}_files.txt"));
+        println!("cargo:rerun-if-changed={}", list_path.display());
+        let list = fs::read_to_string(&list_path)
+            .unwrap_or_else(|e| panic!("SSRSNG_BAKE={pack}:{v}: {}: {e}", list_path.display()));
+        files.extend(list.lines().filter_map(|l| l.strip_prefix("open ")).map(str::to_string));
+    }
     let mut out = format!("pub static {name}: Tree = &[\n");
     let mut total = 0u64;
-    let mut n = 0;
-    for rel in list.lines().filter_map(|l| l.strip_prefix("open ")) {
-        let real = find_ci(&speech, rel)
-            .unwrap_or_else(|| panic!("SSRSNG_BAKE={pack}: {rel} is not in {}", speech.display()));
+    for rel in &files {
+        let real = find_ci(&speech, rel).unwrap_or_else(|| {
+            panic!(
+                "SSRSNG_BAKE: {rel} is not in {}; python3 tools/speech_subset.py --pack {pack} --voices {} \
+                 copies it there from an install",
+                speech.display(),
+                voices.join(",")
+            )
+        });
         total += fs::metadata(&real).map(|m| m.len()).unwrap_or(0);
         println!("cargo:rerun-if-changed={}", real.display());
         out.push_str(&format!("    ({rel:?}, include_bytes!({:?})),\n", real));
-        n += 1;
     }
     out.push_str("];\n");
     println!(
-        "cargo:warning=ss-rs-ng-voice: {pack}: {n} files, {:.1} MB built in from {}",
+        "cargo:warning=ss-rs-ng-voice: {pack}: {} ({} files, {:.1} MB) built in from {}",
+        voices.join(", "),
+        files.len(),
         total as f64 / 1048576.0,
         speech.display()
     );
@@ -67,17 +109,31 @@ fn tree(pack: &str, ng: &Path, bake: &[String]) -> String {
 
 fn main() {
     println!("cargo:rerun-if-env-changed=SSRSNG_BAKE");
-    let bake: Vec<String> = env::var("SSRSNG_BAKE")
+    let bake: Vec<(String, String)> = env::var("SSRSNG_BAKE")
         .unwrap_or_else(|_| "rs,ss".into())
         .split(',')
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty() && s != "none")
+        .map(|s| match s.split_once(':') {
+            Some((p, v)) => (p.to_string(), v.to_string()),
+            None => (s, "tom".to_string()),
+        })
         .collect();
     let crate_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let ng = crate_dir.parent().unwrap().parent().unwrap().to_path_buf();
+    println!("cargo:rerun-if-changed={}", ng.join("xlate").display());
     let mut out = String::from("// Generated by build.rs -- the voice files, verbatim.\n\n");
     out.push_str(&tree("rs", &ng, &bake));
     out.push_str(&tree("ss", &ng, &bake));
+    out.push_str("pub static LISTS: &[(&str, &str, &[&str])] = &[\n");
+    for pack in ["rs", "ss"] {
+        for v in listed(pack, &ng) {
+            let list = fs::read_to_string(ng.join("xlate").join(format!("{pack}_{v}_files.txt"))).expect("reading a file list");
+            let files: Vec<String> = list.lines().filter_map(|l| l.strip_prefix("open ")).map(|f| format!("{f:?}")).collect();
+            out.push_str(&format!("    ({pack:?}, {v:?}, &[{}]),\n", files.join(", ")));
+        }
+    }
+    out.push_str("];\n");
     let dst = PathBuf::from(env::var("OUT_DIR").unwrap()).join("voice.rs");
     fs::write(dst, out).expect("writing voice.rs");
 }

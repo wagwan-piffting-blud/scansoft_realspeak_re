@@ -1,10 +1,13 @@
 //! The host the translated engine runs on: guest memory laid out as the
 //! oracle lays it out (`oracle/emu/emu.h`), the vendor DLLs mapped in as data,
 //! the system imports, and the `rssoloapi` call sequence of
-//! `oracle/emu/rs_oracle.c`. No vendor code runs except as translated Rust.
+//! `oracle/emu/rs_oracle.c`. Vendor code runs as translated Rust, except a
+//! module the build does not know, which is loaded at run time and run by
+//! `interp`.
 
 pub mod fmt;
 pub mod heap;
+pub mod interp;
 pub mod pe;
 pub mod sha256;
 pub mod shims;
@@ -30,6 +33,20 @@ pub const OUTBUF_BYTES: u32 = 8192;
 const THUNK_SPAN: u32 = 1024 * 16;
 const HBASE: u32 = 0x00a0_0000;
 const NHANDLES: usize = 512;
+/// Where modules loaded at run time go, above every pack's.
+pub const FOREIGN_BASE: u32 = 0x1200_0000;
+/// The first host thunk index for an import only a foreign module has;
+/// below it are the pack's imports and the output callback.
+const FOREIGN_THUNK0: u32 = 512;
+
+/// A module the build did not translate, loaded at run time.
+pub struct Foreign {
+    pub name: String,
+    pub base: u32,
+    pub size: u32,
+    pub exports: Vec<(String, u32)>,
+    pub ordinals: Vec<(u16, u32)>,
+}
 
 pub enum Handle {
     Free,
@@ -71,6 +88,15 @@ pub struct Guest {
     pub pcm: Vec<u8>,
     pub buf_va: u32,
     pub msgs: Vec<u32>,
+    pub foreign: Vec<Foreign>,
+    foreign_next: u32,
+    /// The interpreter's decoded instructions.
+    pub icache: interp::Cache,
+    /// Stand-ins for imports only foreign modules have, from FOREIGN_THUNK0.
+    extra: Vec<(&'static str, shims::Shim, u32)>,
+    /// Pack modules to load as foreign all the same ($SSRSNG_INTERPRET), so
+    /// the interpreter can be held to the translation.
+    interpret: Vec<String>,
 }
 
 impl Host for Guest {
@@ -79,11 +105,25 @@ impl Host for Guest {
             self.shims[k as usize]
         } else if k as usize == self.shims.len() {
             (shims::out_cb as shims::Shim, 0)
+        } else if let Some(e) = k.checked_sub(FOREIGN_THUNK0).and_then(|i| self.extra.get(i as usize)) {
+            (e.1, e.2)
         } else {
             panic!("host thunk {k} was never registered");
         };
         f(self, c, m);
         c.ret(m, argb);
+    }
+
+    fn foreign(&mut self, c: &mut Cpu, m: &mut Mem, pc: u32) {
+        if !self.is_foreign(pc) {
+            ss_rs_ng_xrt::no_code(pc);
+        }
+        interp::run(self, c, m, pc);
+    }
+
+    fn indirect(&mut self, c: &mut Cpu, m: &mut Mem, pc: u32) {
+        let enter = self.pack.enter;
+        enter(c, m, self, pc);
     }
 }
 
@@ -111,7 +151,21 @@ impl Guest {
             pcm: Vec::new(),
             buf_va: 0,
             msgs: vec![0; 0x200],
+            foreign: Vec::new(),
+            foreign_next: FOREIGN_BASE,
+            icache: interp::Cache::default(),
+            extra: Vec::new(),
+            interpret: std::env::var("SSRSNG_INTERPRET")
+                .unwrap_or_default()
+                .split(',')
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .collect(),
         }
+    }
+
+    pub fn is_foreign(&self, pc: u32) -> bool {
+        self.foreign.iter().any(|f| pc >= f.base && pc - f.base < f.size)
     }
 
     pub fn h_new(&mut self, h: Handle) -> u32 {
@@ -183,13 +237,20 @@ impl Guest {
     }
 
     /// `mod_load`: map a module by its file name, load what it imports,
-    /// bind its IAT, run its DllMain. Returns its index in the pack.
-    pub fn mod_load(&mut self, c: &mut Cpu, m: &mut Mem, name: &str) -> Option<usize> {
-        let base = name.rsplit(['\\', '/']).next().unwrap_or(name).to_ascii_lowercase();
-        let stem = base.strip_suffix(".dll").unwrap_or(&base);
-        let k = self.pack.modules.iter().position(|x| x.name == stem)?;
+    /// bind its IAT, run its DllMain. Returns its handle, the base it is
+    /// mapped at. A module the pack does not have is loaded as foreign.
+    pub fn mod_load(&mut self, c: &mut Cpu, m: &mut Mem, name: &str) -> Option<u32> {
+        let file_name = name.rsplit(['\\', '/']).next().unwrap_or(name).to_ascii_lowercase();
+        let stem = file_name.strip_suffix(".dll").unwrap_or(&file_name).to_string();
+        if let Some(f) = self.foreign.iter().find(|f| f.name == stem) {
+            return Some(f.base);
+        }
+        let k = match self.pack.modules.iter().position(|x| x.name == stem) {
+            Some(k) if !self.interpret.contains(&stem) => k,
+            _ => return self.load_foreign(c, m, name, &stem),
+        };
         if self.loaded[k] {
-            return Some(k);
+            return Some(self.pack.modules[k].base);
         }
         let md = &self.pack.modules[k];
         let guest_path = format!("{VIRTUAL_ROOT}\\{}", md.file.replace('/', "\\"));
@@ -201,6 +262,13 @@ impl Guest {
             }
         };
         let sum = sha256::hex(&file);
+        // A voice's or language's DLL of another build is loaded only by
+        // name, so it can run interpreted; the engine's own are linked to the
+        // translated code and must be the build it was made from.
+        let leaf = ["vf_", "g2p_", "stdpp_", "empp_", "synth_", "xlit_"].iter().any(|p| stem.starts_with(p));
+        if sum != md.sha256 && leaf {
+            return self.load_foreign(c, m, &guest_path, &stem);
+        }
         if sum != md.sha256 {
             panic!(
                 "{} is not the file this build was translated from (sha256 {sum}, want {})",
@@ -236,7 +304,110 @@ impl Guest {
                 eprintln!("[modules] DllMain({}) returned FALSE", md.name);
             }
         }
-        Some(k)
+        Some(md.base)
+    }
+
+    /// Where a DLL is: `name` itself when it is a path, else a component
+    /// folder that holds it.
+    fn locate(&self, name: &str) -> Option<String> {
+        if name.contains(['\\', '/']) {
+            return self.vfs.exists(name).then(|| name.to_string());
+        }
+        ["common", "pp", "g2p", "voicefont", "synthesizer", "xlit", "conv", "data"]
+            .iter()
+            .map(|d| format!("{VIRTUAL_ROOT}\\components\\{d}\\{name}"))
+            .find(|p| self.vfs.exists(p))
+    }
+
+    /// A module the build did not translate: mapped above the pack's, its
+    /// imports bound to the pack's exports, other foreign modules, or host
+    /// stand-ins, and its code run by `interp`. Refused, with the reason on
+    /// standard error, when it imports something there is no stand-in for:
+    /// running on with a missing import would only render wrong audio.
+    fn load_foreign(&mut self, c: &mut Cpu, m: &mut Mem, name: &str, stem: &str) -> Option<u32> {
+        let path = match self.locate(name) {
+            Some(p) => p,
+            None => {
+                eprintln!("[modules] {name}: not found");
+                return None;
+            }
+        };
+        let file = self.vfs.read_range(&path, 0, None)?;
+        let base = self.foreign_next;
+        let img = match pe::map(m, &file, base) {
+            Ok(i) => i,
+            Err(e) => {
+                eprintln!("[modules] {name}: {e}");
+                return None;
+            }
+        };
+        self.foreign_next = (base + img.size + 0xffff) & !0xffff;
+        let (exports, ordinals) = pe::exports(m, base);
+        self.foreign.push(Foreign { name: stem.to_string(), base, size: img.size, exports, ordinals });
+        for imp in pe::imports(m, base) {
+            match self.bind(c, m, &imp) {
+                Ok(v) => m.w32(imp.slot, v),
+                Err(e) => {
+                    eprintln!("[modules] {stem}: {e}");
+                    return None;
+                }
+            }
+        }
+        if img.entry_rva != 0 {
+            let ok = self.call_nested_args(c, m, base + img.entry_rva, &[base, 1, 0]);
+            if ok == 0 {
+                eprintln!("[modules] DllMain({stem}) returned FALSE");
+            }
+        }
+        Some(base)
+    }
+
+    /// The value for one import slot of a foreign module.
+    fn bind(&mut self, c: &mut Cpu, m: &mut Mem, imp: &pe::Import) -> Result<u32, String> {
+        let dstem = imp.dll.strip_suffix(".dll").unwrap_or(&imp.dll).to_string();
+        let what = || imp.name.clone().unwrap_or_else(|| format!("#{}", imp.ordinal));
+        let guest = self.pack.modules.iter().any(|x| x.name == dstem)
+            || self.foreign.iter().any(|f| f.name == dstem)
+            || self.locate(&imp.dll).is_some();
+        if guest {
+            let h = self.mod_load(c, m, &imp.dll).ok_or_else(|| format!("cannot load {}", imp.dll))?;
+            return self
+                .export_of(h, imp.name.as_deref(), imp.ordinal)
+                .ok_or_else(|| format!("{} has no export {}", imp.dll, what()));
+        }
+        let name = imp.name.as_deref().ok_or_else(|| format!("imports {}!{} by ordinal", imp.dll, what()))?;
+        match name {
+            "_pctype" => return Ok(self.var_pctype),
+            "__mb_cur_max" => return Ok(self.var_mb_cur_max),
+            "_iob" => return Ok(self.var_iob),
+            _ => {}
+        }
+        if let Some(k) = self.pack.imports.iter().position(|e| e.1 == name) {
+            return Ok(THUNK_BASE + 16 * k as u32);
+        }
+        if let Some(i) = self.extra.iter().position(|e| e.0 == name) {
+            return Ok(THUNK_BASE + 16 * (FOREIGN_THUNK0 + i as u32));
+        }
+        let (f, argb) = shims::known(name)
+            .ok_or_else(|| format!("imports {}!{name}, which ss-rs-ng has no stand-in for", imp.dll))?;
+        self.extra.push((Box::leak(name.to_string().into_boxed_str()), f, argb));
+        Ok(THUNK_BASE + 16 * (FOREIGN_THUNK0 + self.extra.len() as u32 - 1))
+    }
+
+    /// The address `name` (or, without one, `ordinal`) has in the module
+    /// whose handle is `h`.
+    pub fn export_of(&self, h: u32, name: Option<&str>, ordinal: u16) -> Option<u32> {
+        if let Some(md) = self.pack.modules.iter().find(|x| x.base == h && !self.interpret.iter().any(|n| n == x.name)) {
+            return match name {
+                Some(n) => md.exports.iter().find(|e| e.0 == n).map(|e| e.1),
+                None => md.ordinals.iter().find(|o| o.0 == ordinal).map(|o| o.1),
+            };
+        }
+        let f = self.foreign.iter().find(|f| f.base == h)?;
+        match name {
+            Some(n) => f.exports.iter().find(|e| e.0 == n).map(|e| e.1),
+            None => f.ordinals.iter().find(|o| o.0 == ordinal).map(|o| o.1),
+        }
     }
 
     fn gstrdup(&mut self, m: &mut Mem, s: &[u8]) -> u32 {
@@ -294,6 +465,8 @@ fn build_data_vars(g: &mut Guest, m: &mut Mem) {
 
 /// Parameters for one rendering, as `rs_oracle.exe`'s command line.
 pub struct Request<'a> {
+    /// As the language's header names it: `American English`, `Spanish`, …
+    pub language: &'a str,
     pub voice: &'a str,
     pub text: &'a [u8],
     pub product: &'a str,
@@ -349,7 +522,8 @@ impl Engine {
         build_data_vars(&mut g, &mut m);
 
         let api = format!("{VIRTUAL_ROOT}\\components\\common\\rssoloapi.dll");
-        let k = g.mod_load(&mut c, &mut m, &api).ok_or("cannot load rssoloapi.dll")?;
+        g.mod_load(&mut c, &mut m, &api).ok_or("cannot load rssoloapi.dll")?;
+        let k = pack.modules.iter().position(|x| x.name == "rssoloapi").ok_or("the pack has no rssoloapi")?;
         let exports = pack.modules[k].exports;
         let export = |n: &str| exports.iter().find(|e| e.0 == n).map(|e| e.1).ok_or(format!("no export {n}"));
 
@@ -370,7 +544,9 @@ impl Engine {
 
         let params = g.heap.alloc(&mut m, 16 * 0x84, true);
         m.w32(params, 0x40);
-        m.write(params + 4, b"American English\0");
+        let mut l = req.language.as_bytes()[..req.language.len().min(127)].to_vec();
+        l.push(0);
+        m.write(params + 4, &l);
         m.w32(params + 0x84, 0x80);
         let mut v = req.voice.as_bytes().to_vec();
         v.push(0);

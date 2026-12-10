@@ -65,10 +65,10 @@ RUN --mount=type=cache,target=/root/.cargo/registry \
     && rm -rf /target/release/bundle \
     && cargo tauri build --bundles deb,appimage $TAURI_FLAGS \
     && if [ "$FLAVOR" = full ]; then \
-        n=$(printf 'Testing one two three.' | /target/release/ss-rs-ng-gui --render realspeak 100 50 | wc -c) \
+        n=$(printf 'Testing one two three.' | /target/release/ss-rs-ng-gui --render realspeak Tom 100 50 | wc -c) \
         && echo "the renderer made $n bytes" && test "$n" -gt 10000; \
     else \
-        printf 'Testing.' | /target/release/ss-rs-ng-gui --render realspeak 100 50 2>&1 >/dev/null | grep "does not carry"; \
+        printf 'Testing.' | /target/release/ss-rs-ng-gui --render realspeak Tom 100 50 2>&1 >/dev/null | grep "not built in"; \
     fi \
     && mkdir /out \
     && cp /target/release/bundle/deb/*.deb /target/release/bundle/appimage/*.AppImage /out/

@@ -121,7 +121,7 @@ foreach ($x in $targets) {
                     # the renderer is the same executable started with --render
                     if ($fl -eq "full") {
                         $exe = Join-Path $gui "target/release/ss-rs-ng-gui.exe"
-                        $n = ("Testing one two three." | & $exe --render realspeak 100 50 | Measure-Object -Character).Characters
+                        $n = ("Testing one two three." | & $exe --render realspeak Tom 100 50 | Measure-Object -Character).Characters
                         if ($LASTEXITCODE -ne 0 -or $n -lt 1000) { throw "windows-amd64: the built app does not render" }
                     }
                 } finally {

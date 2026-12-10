@@ -4,7 +4,8 @@ These are the references the Rust engine is gated on. Nothing here ships.
 
 | part | what it is | build |
 |---|---|---|
-| `native\` | `rs_native.exe`: loads the vendor `rssoloapi.dll` in a 32-bit process and drives it | `native\build.bat` (MSVC x86) |
+| `native\` | `rs_native.exe`: loads the vendor `rssoloapi.dll` in a 32-bit process and drives it. On Linux it runs under Wine; `0x40=Spanish` (any non-numeric value is a string) sets the language, which is how `tools/voice_gate.py` drives every voice | `native\build.bat` (MSVC x86) or `native/build.sh` (mingw-w64) |
+| `corpus_es.txt` | 25 Spanish lines for Isabel and Paulina: numbers, dates, money, times, %, e-mail and URL, Roman numerals, ordinals, ¿¡ñ, inline rate/volume/pause/spell (`⎋` stands for ESC) | |
 | `emu\` | `rs_oracle.exe`: the same vendor DLLs under spfy's `host_emu` x86 interpreter, plus a multi-module loader | `emu\build.bat` (MSYS2 mingw64 gcc) |
 | `corpus_gate.py` | renders `corpus_en.txt` through both in parallel and compares PCM | `python corpus_gate.py --pack realspeak\|scansoft` |
 | `corpus_wide.txt` | 25 harder lines: numbers, dates, money, URLs, e-mail, abbreviations, inline `ESC` rate/pause/volume, a long paragraph. Oracle == native 25/25 on both packs (`--corpus corpus_wide.txt --out C:\tmp\ssrsng_gate_wide`) | |

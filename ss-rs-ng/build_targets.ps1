@@ -43,10 +43,10 @@ if (-not $MacPath) { $MacPath = "/Users/wags/mnt/wags-desktop-documents/ssrs_re/
 # `debuginfo` rather than `symbols`: a fault still names `f_XXXXXXXX_at`.
 $Flags = @{ all = @(); windows = @(); linux = @("-Cstrip=debuginfo") }
 
-# Both Toms are built in: crates/ss-rs-ng-voice bakes speech/rs and speech/ss,
-# the files xlate/<pack>_files.txt lists, from the repo. -Bake rs or ss (or
-# $env:SSRSNG_BAKE) bakes one, -Bake none neither; such a binary needs
-# --speech.
+# Both Toms are built in: crates/ss-rs-ng-voice bakes, from speech/rs and
+# speech/ss in the repo, the files xlate/<pack>_tom_files.txt lists. -Bake (or
+# $env:SSRSNG_BAKE) takes voices: rs:isabel,rs:paulina,ss, rs:* for every
+# RealSpeak voice; -Bake none bakes nothing, and such a binary needs --speech.
 #
 # The 32-bit targets (windows-x86, linux-x86, linux-armv7, linux-armv6) run
 # the guest through a page table rather than a 4 GB window (see

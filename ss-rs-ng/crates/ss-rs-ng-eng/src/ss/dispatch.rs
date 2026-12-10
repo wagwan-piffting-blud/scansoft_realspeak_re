@@ -4,7 +4,7 @@
 //! can land anywhere the guest can, and the host thunk range.
 
 use super::*;
-use ss_rs_ng_xrt::{self as xrt, Cpu, Host, Mem, THUNK_BASE, THUNK_END};
+use ss_rs_ng_xrt::{Cpu, Host, Mem, THUNK_BASE, THUNK_END};
 
 type Enter = fn(&mut Cpu, &mut Mem, &mut dyn Host, u32);
 
@@ -15226,6 +15226,7 @@ static BLOCKS: &[(u32, Enter)] = &[
 
 /// Transfer to guest code at `pc` (or a host thunk), as an indirect
 /// `call` or a tail jump: the return address is already on the stack.
+/// Code that was not translated is the host's to run, if it can.
 pub fn enter(c: &mut Cpu, m: &mut Mem, h: &mut dyn Host, pc: u32) {
     if (THUNK_BASE..THUNK_END).contains(&pc) {
         h.import((pc - THUNK_BASE) / 16, c, m);
@@ -15233,7 +15234,7 @@ pub fn enter(c: &mut Cpu, m: &mut Mem, h: &mut dyn Host, pc: u32) {
     }
     match BLOCKS.binary_search_by_key(&pc, |e| e.0) {
         Ok(k) => (BLOCKS[k].1)(c, m, h, pc),
-        Err(_) => xrt::no_code(pc),
+        Err(_) => h.foreign(c, m, pc),
     }
 }
 

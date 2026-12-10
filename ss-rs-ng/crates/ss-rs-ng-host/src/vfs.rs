@@ -8,7 +8,7 @@
 //!   their path relative to the speech directory, lower-cased.
 //!
 //! Every open and every directory search is recorded, which is how the list
-//! of files a voice needs (`xlate/<pack>_files.txt`) is made.
+//! of files a voice needs (`xlate/<pack>_<voice>_files.txt`) is made.
 
 use ss_rs_ng_xrt::Mem;
 use std::borrow::Cow;
@@ -22,9 +22,14 @@ pub const VIRTUAL_ROOT: &str = "C:\\ssrsng\\speech";
 /// `(path relative to the speech directory, lower-case, '/'-separated; bytes)`.
 pub type Tree = &'static [(&'static str, &'static [u8])];
 
+#[derive(Clone)]
 pub enum Backend {
     Disk(PathBuf),
     BuiltIn(Tree),
+    /// The built-in tree, with `files` (lower-case path relative to
+    /// `speech`, real file) laid over it: a voice brought as a folder of its
+    /// own files, on the engine built in.
+    Overlay(Tree, Vec<(String, PathBuf)>),
 }
 
 pub struct Vfs {
@@ -196,6 +201,31 @@ fn wild(name: &[u8], pat: &[u8]) -> bool {
     }
 }
 
+/// The entries of folder `base` (relative, lower-case) among `all` (path,
+/// size) that match `pat`, each once; a folder is one whose path goes on
+/// below it. The first path given for a name wins.
+fn listing(all: &[(&str, u64)], base: &str, pat: &str) -> Vec<FindEntry> {
+    let prefix = if base.is_empty() { String::new() } else { format!("{base}/") };
+    let mut names: Vec<(String, bool, u64)> = Vec::new();
+    for (path, size) in all {
+        let rest = match path.strip_prefix(&prefix) {
+            Some(r) => r,
+            None => continue,
+        };
+        let (name, dir) = match rest.split_once('/') {
+            Some((d, _)) => (d, true),
+            None => (rest, false),
+        };
+        if wild(name.as_bytes(), pat.as_bytes()) && !names.iter().any(|n| n.0 == name) {
+            names.push((name.to_string(), dir, if dir { 0 } else { *size }));
+        }
+    }
+    names
+        .into_iter()
+        .map(|(name, dir, size)| FindEntry { name, dir, size, times: [0; 3] })
+        .collect()
+}
+
 /// A guest path under the virtual root as `a/b/c`, lower-cased; None if it
 /// is not under the root.
 pub fn relative(guest: &str) -> Option<String> {
@@ -264,6 +294,26 @@ impl Vfs {
                 let rel = relative(guest)?;
                 tree.iter().find(|e| e.0 == rel).map(|e| VFile::Mem(Cursor::new(e.1)))
             }
+            Backend::Overlay(tree, files) => {
+                let rel = relative(guest)?;
+                match files.iter().find(|f| f.0 == rel) {
+                    Some(f) => std::fs::File::open(&f.1).ok().map(VFile::Disk),
+                    None => tree.iter().find(|e| e.0 == rel).map(|e| VFile::Mem(Cursor::new(e.1))),
+                }
+            }
+        }
+    }
+
+    /// Whether a guest path is a file, unrecorded: the loader looking for a
+    /// DLL is not the engine opening one.
+    pub fn exists(&self, guest: &str) -> bool {
+        let rel = relative(guest);
+        match &self.backend {
+            Backend::Disk(real) => self.resolve(real, guest).is_file(),
+            Backend::BuiltIn(tree) => rel.is_some_and(|r| tree.iter().any(|e| e.0 == r)),
+            Backend::Overlay(tree, files) => {
+                rel.is_some_and(|r| files.iter().any(|f| f.0 == r) || tree.iter().any(|e| e.0 == r))
+            }
         }
     }
 
@@ -286,10 +336,6 @@ impl Vfs {
         let mut v = vec![0u8; (hi - lo) as usize];
         f.read_exact(&mut v).ok()?;
         Some(Cow::Owned(v))
-    }
-
-    pub fn is_builtin(&self) -> bool {
-        matches!(self.backend, Backend::BuiltIn(_))
     }
 
     /// `FindFirstFileA` over a pattern: entries in NTFS order (upper-cased
@@ -325,29 +371,22 @@ impl Vfs {
                     .collect()
             }
             Backend::BuiltIn(tree) => {
-                let base = match relative(dir) {
-                    Some(b) => b,
+                let all: Vec<(&str, u64)> = tree.iter().map(|(p, b)| (*p, b.len() as u64)).collect();
+                match relative(dir) {
+                    Some(base) => listing(&all, &base, pat),
                     None => return out,
-                };
-                let prefix = if base.is_empty() { String::new() } else { format!("{base}/") };
-                let mut names: Vec<(String, bool, u64)> = Vec::new();
-                for (path, bytes) in tree.iter() {
-                    let rest = match path.strip_prefix(&prefix) {
-                        Some(r) => r,
-                        None => continue,
-                    };
-                    let (name, dir) = match rest.split_once('/') {
-                        Some((d, _)) => (d, true),
-                        None => (rest, false),
-                    };
-                    if wild(name.as_bytes(), pat.as_bytes()) && !names.iter().any(|n| n.0 == name) {
-                        names.push((name.to_string(), dir, if dir { 0 } else { bytes.len() as u64 }));
-                    }
                 }
-                names
-                    .into_iter()
-                    .map(|(name, dir, size)| FindEntry { name, dir, size, times: [0; 3] })
-                    .collect()
+            }
+            Backend::Overlay(tree, files) => {
+                let mut all: Vec<(&str, u64)> = files
+                    .iter()
+                    .map(|(p, real)| (p.as_str(), std::fs::metadata(real).map(|m| m.len()).unwrap_or(0)))
+                    .collect();
+                all.extend(tree.iter().map(|(p, b)| (*p, b.len() as u64)));
+                match relative(dir) {
+                    Some(base) => listing(&all, &base, pat),
+                    None => return out,
+                }
             }
         };
         if wild(b".", pat.as_bytes()) {
@@ -367,7 +406,7 @@ impl Vfs {
 }
 
 /// A built-in tree loaded at run time from a disk install: every `open`
-/// line of a `xlate/<pack>_files.txt` list. What `ss-rs-ng-voice` bakes in at
+/// line of a `xlate/<pack>_<voice>_files.txt` list. What `ss-rs-ng-voice` bakes in at
 /// build time, for testing the built-in backend without a rebuild.
 pub fn tree_from_list(speech: &Path, list: &str) -> Result<Tree, String> {
     let disk = Vfs::new(Backend::Disk(speech.to_path_buf()));

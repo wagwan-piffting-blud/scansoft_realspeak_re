@@ -1,0 +1,25 @@
+Hola, ¿cómo estás? Espero que todo vaya bien por allí.
+El Servicio Meteorológico Nacional ha emitido un aviso de tormenta severa hasta las 17:45.
+El total es de 1.234,56 euros; llame al 91 555 01 99 antes del viernes.
+El 7 de octubre de 2026 se celebró la reunión número 25 en Madrid.
+¡Qué sorpresa! No esperaba verte aquí, y menos un domingo por la mañana.
+El niño pequeño comió una piña y un plátano en el jardín.
+La Sra. García y el Dr. Pérez llegarán a las 9:30 h.
+Alrededor del 45 % de los encuestados prefiere el tren al avión.
+Escriba a info@ejemplo.es o visite www.ejemplo.es para más información.
+El capítulo XIV describe el reinado de Felipe II y la Armada Invencible.
+Hace 3 años, 2 meses y 15 días que no llueve en esta región.
+La temperatura máxima será de 32 grados y la mínima de 18.
+¿Dónde está la estación de autobuses? Está a dos calles, a la izquierda.
+El precio subió de 3,50 $ a 4,75 $ en solo una semana.
+Ella llegó en 1º lugar y su hermano en el 3º.
+Pedro, Juan y María fueron al cine; después cenaron juntos.
+Me gustaría reservar una mesa para cuatro personas el sábado a las 21:00.
+El volcán entró en erupción a las 6 de la mañana del 19 de septiembre de 2021.
+El tráfico en la autopista A-6 está detenido por un accidente.
+El código postal es 28013 y el número de pedido es 4.512.789.
+Leer, escribir y contar son habilidades fundamentales para cualquier persona.
+La empresa facturó 2,5 millones de euros en el primer trimestre.
+¡Atención! Se ruega a los pasajeros del vuelo IB3166 que se dirijan a la puerta 12.
+Hoy es un día estupendo para pasear por el parque y tomar el sol.
+⎋\rate=20\Muy despacio: hola, mundo. ⎋\rate=80\Más rápido: hola, mundo. ⎋\rate=50\⎋\vol=40\En voz baja: hola, mundo. ⎋\pause=700\⎋\tn=spell\ABC⎋\tn=normal\ fin.

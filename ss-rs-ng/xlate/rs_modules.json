@@ -71,6 +71,81 @@
    "name": "xlit_1252",
    "file": "components/xlit/xlit_1252.dll",
    "base": "10230000"
+  },
+  {
+   "name": "stdpp_spe",
+   "file": "components/pp/stdpp_spe.dll",
+   "base": "10240000"
+  },
+  {
+   "name": "g2p_spe",
+   "file": "components/g2p/g2p_spe.dll",
+   "base": "10270000"
+  },
+  {
+   "name": "vf_isabel_full",
+   "file": "components/voicefont/vf_isabel_full.dll",
+   "base": "10310000"
+  },
+  {
+   "name": "stdpp_spm",
+   "file": "components/pp/stdpp_spm.dll",
+   "base": "10330000"
+  },
+  {
+   "name": "g2p_spm",
+   "file": "components/g2p/g2p_spm.dll",
+   "base": "10370000"
+  },
+  {
+   "name": "vf_paulina_full",
+   "file": "components/voicefont/vf_paulina_full.dll",
+   "base": "10420000"
+  },
+  {
+   "name": "vf_samantha_full",
+   "file": "components/voicefont/vf_samantha_full.dll",
+   "base": "10440000"
+  },
+  {
+   "name": "vf_jill_full",
+   "file": "components/voicefont/vf_jill_full.dll",
+   "base": "10470000"
+  },
+  {
+   "name": "stdpp_eng",
+   "file": "components/pp/stdpp_eng.dll",
+   "base": "104a0000"
+  },
+  {
+   "name": "g2p_eng",
+   "file": "components/g2p/g2p_eng.dll",
+   "base": "104d0000"
+  },
+  {
+   "name": "vf_daniel_full",
+   "file": "components/voicefont/vf_daniel_full.dll",
+   "base": "105b0000"
+  },
+  {
+   "name": "vf_emily_full",
+   "file": "components/voicefont/vf_emily_full.dll",
+   "base": "10690000"
+  },
+  {
+   "name": "g2p_ena",
+   "file": "components/g2p/g2p_ena.dll",
+   "base": "106c0000"
+  },
+  {
+   "name": "vf_karen_full",
+   "file": "components/voicefont/vf_karen_full.dll",
+   "base": "107d0000"
+  },
+  {
+   "name": "vf_lee_full",
+   "file": "components/voicefont/vf_lee_full.dll",
+   "base": "10890000"
   }
  ]
 }

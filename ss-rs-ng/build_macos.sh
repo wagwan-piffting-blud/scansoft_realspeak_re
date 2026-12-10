@@ -55,7 +55,7 @@ app_check() {
         for s in $2; do
             for how in "--speech $d" "--version $p"; do
                 case "$how" in
-                    --version*) arch -$s "$1" -V | grep -q "^$p *: .*voice built in:" || continue ;;
+                    --version*) arch -$s "$1" -V | grep -q "^$p *: .*; built in: .*Tom" || continue ;;
                 esac
                 h=$(arch -$s "$1" -q $how --raw -o - "$t" | shasum -a 256 | cut -c1-16)
                 # the hash of no output at all

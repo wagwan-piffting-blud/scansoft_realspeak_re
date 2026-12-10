@@ -90,6 +90,7 @@ pub fn run(args: &[String]) -> i32 {
                     let text = format!("\x1b\\vol=100\\{}", lines[k]);
                     let t = std::time::Instant::now();
                     let req = Request {
+                        language: "American English",
                         voice: "Tom",
                         text: text.as_bytes(),
                         product: "RealSpeak Solo v4.0",

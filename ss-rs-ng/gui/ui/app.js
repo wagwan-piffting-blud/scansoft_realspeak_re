@@ -32,7 +32,7 @@ let playback = "idle"; // idle | playing | paused
 let busy = false;
 let ready = false;
 
-// What `sources` found: { pack, label, path, volume }.
+// What `sources` found: { pack, voice, label, path, volume, phonetic }.
 let sources = [];
 let defaultSpeed = 50;
 
@@ -67,8 +67,10 @@ function store(key, v) {
 
 // ------------------------------------------------------------------- voices
 
-const sourceKey = (s) => `${s.pack}|${s.path || ""}`;
+const sourceKey = (s) => `${s.pack}|${s.voice}|${s.path || ""}`;
 const current = () => sources[sourceSel.selectedIndex] || null;
+// The builder's phones are US English, checked against that front end only.
+const phoneticOk = () => Boolean(current() && current().phonetic);
 
 // The folders the user picked, kept between runs.
 let picked = stored("dirs", []);
@@ -77,7 +79,7 @@ async function loadSources(select = null) {
     const r = await invoke("sources", { dirs: picked });
     sources = r.list;
     sourceSel.replaceChildren(...sources.map((s) => new Option(s.label, sourceKey(s))));
-    // A picked install folder is found as its speech folder inside.
+    // The first voice found in the picked folder, or below it.
     const within = (s) => s.path && (s.path === select || s.path.startsWith(select + "/") || s.path.startsWith(select + "\\"));
     const want = stored("source", "");
     const k = select ? sources.findIndex(within) : sources.findIndex((s) => sourceKey(s) === want);
@@ -94,6 +96,8 @@ function onSourceChange() {
         store("source", sourceKey(s));
         setValue(VOLUME, stored(`volume.${s.pack}`, s.volume));
     }
+    $("phonemesBtn").disabled = !phoneticOk();
+    $("phonemesBtn").title = phoneticOk() ? "" : "The builder's phones are US English: Tom, Samantha and Jill";
     refreshTransport();
 }
 
@@ -173,6 +177,8 @@ function request(t) {
     return {
         text: t,
         pack: s ? s.pack : "",
+        voice: s ? s.voice : "",
+        codepage: s ? s.codepage : 1252,
         path: s ? s.path : null,
         speed: slider("speed"),
         volume: slider("volume"),
@@ -213,7 +219,8 @@ function showStatus(msg, isError = false) {
 function describe(notes) {
     const parts = [`${notes.seconds.toFixed(2)} s of audio`];
     if (notes.unencodable.length) {
-        parts.push("not in Windows-1252, read as “?”: " + notes.unencodable.join(" "));
+        const cp = current() ? current().codepage : 1252;
+        parts.push(`not in Windows-${cp}, read as “?”: ` + notes.unencodable.join(" "));
     }
     return parts.join(" · ");
 }
@@ -393,6 +400,9 @@ async function confirmMarkup(t, verb) {
         issues.push((ph.length === 1 ? "A transcription would" : `${ph.length} transcriptions would`)
                     + " come out garbled:\n" + ph.slice(0, 6).join("\n") + (ph.length > 6 ? "\n…" : ""));
     }
+    if (!phoneticOk() && Phonemes.elements(t).length) {
+        issues.push(`The transcriptions are in US English phones, which ${current().voice} may not read as written.`);
+    }
     const tags = tagProblems(t);
     if (tags.length) {
         issues.push(tags.slice(0, 6).join("\n") + (tags.length > 6 ? "\n…" : ""));
@@ -476,8 +486,8 @@ const insertEsc = () => replaceRange(text.selectionStart, text.selectionEnd, ESC
 
 // --------------------------------------------------------------------- menus
 
-// A row is { label, run } or null for a separator.
-const row = (label, run) => ({ label, run });
+// A row is { label, run, off } or null for a separator.
+const row = (label, run, off = false) => ({ label, run, off });
 
 function levels(name, pairs, restore) {
     return pairs.map(([v, label]) => row(`${label} — ${v}`, () => rangeTag(name, v, restore())));
@@ -510,8 +520,8 @@ function menuRows(title) {
         ];
     case "Phonetic":
         return [
-            row(`Insert phonetic template   Ctrl/⌘ ⇧ T`, insertPhoneticTemplate),
-            row("Phonetic Builder…   Ctrl/⌘ ⇧ P", openBuilder),
+            row(`Insert phonetic template   Ctrl/⌘ ⇧ T`, insertPhoneticTemplate, !phoneticOk()),
+            row("Phonetic Builder…   Ctrl/⌘ ⇧ P", openBuilder, !phoneticOk()),
         ];
     }
     return [];
@@ -535,6 +545,7 @@ function fillMenu(ul, title) {
             const b = document.createElement("button");
             b.type = "button";
             b.textContent = r.label;
+            b.disabled = r.off;
             b.addEventListener("click", () => {
                 closeMenus();
                 r.run();
@@ -651,7 +662,7 @@ function refreshBuilder() {
 }
 
 function openBuilder() {
-    if (builder.open) {
+    if (builder.open || !phoneticOk()) {
         return;
     }
     editing = elementAtCaret();
@@ -740,7 +751,7 @@ document.addEventListener("keydown", (e) => {
     setValue(SPEED, stored("speed", defaultSpeed));
     const rejected = await loadSources();
     if (!ready) {
-        showStatus("No voice: this build carries none. Use Voice Files… to pick a RealSpeak Solo v4 or ScanSoft 2004 install.", true);
+        showStatus("No voice: this build carries none. Use Voice Files… to pick a voice's folder or a RealSpeak Solo v4 or ScanSoft 2004 install.", true);
     } else if (rejected.length) {
         showStatus(rejected[0], true);
     }

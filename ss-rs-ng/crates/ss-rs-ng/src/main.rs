@@ -29,8 +29,19 @@ OPTIONS:
         --speech <dir>        The install's `speech` directory (the one holding
                               `components`); not needed if the voice is built in
         --version <pack>      scansoft | realspeak. Otherwise the pack is told
-                              from the voicefont DLL in --speech, or is the one
+                              from the engine DLLs in --speech, or is the one
                               built in
+        --voice <name|dir>    RealSpeak: Tom, Samantha, Jill (US English),
+                              Daniel, Emily (UK), Karen, Lee (Australian),
+                              Isabel (Castilian Spanish), Paulina (Mexican
+                              Spanish). ScanSoft: Tom. Or a voice's folder, or
+                              any voice an install's headers name (Kyoko,
+                              Narae, ...), which runs interpreted      [Tom]
+        --voices <dir>        Where to look for a voice that is not built in:
+                              a folder of its files, a folder of such folders,
+                              or an install. Also looked in: $SSRSNG_VOICES,
+                              `voices` beside this program, the user's voices
+                              folder (-V shows it), the vendor installs
         --volume <0-100>      Default: what the installed SAPI voice uses
                               (realspeak 100, scansoft 60)
         --speed <1-100>       Speaking rate, the engine's \\rate=; 50 is normal,
@@ -55,6 +66,8 @@ struct Args {
     out: String,
     speech: Option<PathBuf>,
     pack: Option<String>,
+    voice: String,
+    voices: Vec<PathBuf>,
     volume: Option<u32>,
     speed: Option<u32>,
     raw: bool,
@@ -79,6 +92,8 @@ fn parse(argv: &[String]) -> Result<Args, String> {
         out: "speech.wav".into(),
         speech: None,
         pack: None,
+        voice: "Tom".into(),
+        voices: Vec::new(),
         volume: None,
         speed: None,
         raw: false,
@@ -100,6 +115,8 @@ fn parse(argv: &[String]) -> Result<Args, String> {
             "-f" | "--file" => a.file = Some(next("--file")?),
             "--speech" => a.speech = Some(PathBuf::from(next("--speech")?)),
             "--version" => a.pack = Some(next("--version")?.to_ascii_lowercase()),
+            "--voice" => a.voice = next("--voice")?,
+            "--voices" => a.voices.push(PathBuf::from(next("--voices")?)),
             "--volume" => a.volume = Some(num(next("--volume")?, "--volume")?.min(100)),
             "--speed" => a.speed = Some(num(next("--speed")?, "--speed")?),
             "--raw" => a.raw = true,
@@ -145,7 +162,7 @@ fn write_out(path: &str, bytes: &[u8]) -> Result<(), String> {
     }
 }
 
-fn read_text(a: &Args) -> Result<Vec<u8>, String> {
+fn read_text(a: &Args, codepage: u16) -> Result<Vec<u8>, String> {
     let raw = match a.file.as_deref() {
         Some("-") => {
             let mut v = Vec::new();
@@ -155,7 +172,7 @@ fn read_text(a: &Args) -> Result<Vec<u8>, String> {
         Some(p) => std::fs::read(p).map_err(|e| format!("{p}: {e}"))?,
         None => a.text.clone().unwrap_or_default().into_bytes(),
     };
-    Ok(ss_rs_ng::cp1252(&raw).trim_ascii().to_vec())
+    Ok(ss_rs_ng::encode(&raw, codepage).trim_ascii().to_vec())
 }
 
 fn run() -> Result<(), String> {
@@ -168,28 +185,61 @@ fn run() -> Result<(), String> {
         println!("ss-rs-ng {}", env!("CARGO_PKG_VERSION"));
         for name in ss_rs_ng::PACKS {
             let (pack, tree) = ss_rs_ng::pack_named(name)?;
-            let built = if tree.is_empty() {
-                "voice not built in".to_string()
+            let be = ss_rs_ng::Backend::BuiltIn(tree);
+            let all: Vec<&str> = ss_rs_ng::voices(pack).map(|v| v.name).collect();
+            let inside: Vec<&str> = ss_rs_ng::voices(pack).filter(|v| ss_rs_ng::has_voice(&be, v)).map(|v| v.name).collect();
+            let built = if inside.is_empty() {
+                "none built in".to_string()
             } else {
-                format!("voice built in: {} files, {:.1} MB", tree.len(), ss_rs_ng::built_in_bytes(tree) as f64 / 1048576.0)
+                format!(
+                    "built in: {} ({} files, {:.1} MB)",
+                    inside.join(", "),
+                    tree.len(),
+                    ss_rs_ng::built_in_bytes(tree) as f64 / 1048576.0
+                )
             };
-            println!("{name:9}: {} modules translated from x86; {built}", pack.modules.len());
+            println!("{name:9}: {} modules translated from x86; voices {}; {built}", pack.modules.len(), all.join(", "));
+        }
+        if let Some(d) = ss_rs_ng::user_voices() {
+            println!("your voices folder: {}{}", d.display(), if d.is_dir() { "" } else { " (not made yet)" });
+        }
+        for r in ss_rs_ng::voice_roots() {
+            let found: Vec<String> = ss_rs_ng::voices_in(&r)
+                .iter()
+                .map(|f| format!("{} ({})", f.voice.name, ss_rs_ng::engine_name(f.pack)))
+                .collect();
+            println!("  {}: {}", r.display(), if found.is_empty() { "no voices".to_string() } else { found.join(", ") });
         }
         return Ok(());
     }
     let a = parse(&argv)?;
-    let (pack, be, from) = ss_rs_ng::backend(a.speech.as_deref(), a.pack.as_deref())?;
+    let (pack, voice, be, from) = match &a.speech {
+        Some(dir) => {
+            let (pack, be, from) = ss_rs_ng::backend(Some(dir), a.pack.as_deref())?;
+            (pack, ss_rs_ng::voice_in(dir, pack, &a.voice)?, be, from.to_string())
+        }
+        None => {
+            let f = ss_rs_ng::find_voice(&a.voice, a.pack.as_deref(), &a.voices)?;
+            let from = if f.from.as_os_str().is_empty() {
+                "built-in voice files".to_string()
+            } else {
+                format!("voice files from {}", f.from.display())
+            };
+            (f.pack, f.voice, f.backend, from)
+        }
+    };
+    let from = from.as_str();
     let pre = ss_rs_ng::prefix(pack, a.volume, a.speed);
 
     if a.serve {
-        return serve(pack, be, from, &a, &pre);
+        return serve(pack, voice, be, from, &a, &pre);
     }
-    let text = read_text(&a)?;
+    let text = read_text(&a, voice.codepage)?;
     if text.is_empty() {
         return Err("no text to speak (try --help)".into());
     }
     let t0 = std::time::Instant::now();
-    let mut eng = ss_rs_ng::open(pack, be)?;
+    let mut eng = ss_rs_ng::open(pack, be, voice)?;
     let load = t0.elapsed().as_secs_f64();
     let t1 = std::time::Instant::now();
     let pcm = eng.say(&[pre.as_slice(), text.as_slice()].concat())?;
@@ -203,7 +253,7 @@ fn run() -> Result<(), String> {
         let secs = pcm.len() as f64 / 2.0 / eng.rate as f64;
         eprintln!(
             "{}: {} characters -> {secs:.2} s of audio in {spoke:.2} s ({:.0}x real time); engine ready in {load:.2} s ({from})",
-            ss_rs_ng::display_name(pack),
+            ss_rs_ng::display_name(pack, voice),
             text.len(),
             secs / spoke.max(1e-9)
         );
@@ -214,11 +264,11 @@ fn run() -> Result<(), String> {
 /// Keep one engine open and answer one request per line:
 /// `<out path><TAB><text>` in, `ok <path> <samples> <seconds>` or
 /// `error <message>` out, flushed per line.
-fn serve(pack: &'static Pack, be: Backend, from: &str, a: &Args, pre: &[u8]) -> Result<(), String> {
+fn serve(pack: &'static Pack, voice: &ss_rs_ng::Voice, be: Backend, from: &str, a: &Args, pre: &[u8]) -> Result<(), String> {
     let t0 = std::time::Instant::now();
-    let mut eng = ss_rs_ng::open(pack, be)?;
+    let mut eng = ss_rs_ng::open(pack, be, voice)?;
     if !a.quiet {
-        eprintln!("ss-rs-ng ready in {:.2} s ({}, {from})", t0.elapsed().as_secs_f64(), pack.name);
+        eprintln!("ss-rs-ng ready in {:.2} s ({}, {from})", t0.elapsed().as_secs_f64(), ss_rs_ng::display_name(pack, voice));
     }
     let mut input = Vec::new();
     std::io::stdin().read_to_end(&mut input).map_err(|e| format!("standard input: {e}"))?;
@@ -237,7 +287,7 @@ fn serve(pack: &'static Pack, be: Backend, from: &str, a: &Args, pre: &[u8]) -> 
             }
         };
         let path = String::from_utf8_lossy(&line[..tab]).trim().to_string();
-        let text = ss_rs_ng::cp1252(&line[tab + 1..]);
+        let text = ss_rs_ng::encode(&line[tab + 1..], voice.codepage);
         let t = std::time::Instant::now();
         let reply = eng.say(&[pre, text.as_slice()].concat()).and_then(|pcm| {
             if pcm.is_empty() {

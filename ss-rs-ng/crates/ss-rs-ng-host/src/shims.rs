@@ -23,9 +23,16 @@ fn gstring(m: &Mem, va: u32, n: usize) -> String {
     String::from_utf8_lossy(&gstr(m, va, n)).into_owned()
 }
 
-/// `(shim, stdcall argument bytes)` for an import name.
+/// `(shim, stdcall argument bytes)` for an import name. One with no stand-in
+/// returns 0, as the oracle's `s_unimpl` does.
 pub fn lookup(name: &str) -> (Shim, u32) {
-    match name {
+    known(name).unwrap_or((ret0, 0))
+}
+
+/// The stand-in for an import name, if there is one. A module loaded at run
+/// time is refused when it imports something that has none.
+pub fn known(name: &str) -> Option<(Shim, u32)> {
+    Some(match name {
         "LoadLibraryA" => (k_load_library, 4),
         "FreeLibrary" => (ret1, 4),
         "GetProcAddress" => (k_get_proc_address, 8),
@@ -74,8 +81,275 @@ pub fn lookup(name: &str) -> (Shim, u32) {
         "strchr" => (c_strchr, 0),
         "atoi" | "atol" => (c_atoi, 0),
         "_adjust_fdiv" => (ret0, 0),
-        _ => (ret0, 0),
+        // Beyond the two packs' own, for modules loaded at run time.
+        "toupper" => (c_toupper, 0),
+        "isalpha" => (c_isalpha, 0),
+        "isdigit" => (c_isdigit, 0),
+        "isspace" => (c_isspace, 0),
+        "??2@YAPAXI@Z" => (c_malloc, 0),
+        "??3@YAXPAX@Z" => (c_free, 0),
+        "_purecall" => (c_purecall, 0),
+        "__CxxFrameHandler" => (ret1, 0),
+        "_itoa" => (c_itoa, 0),
+        "atof" => (c_atof, 0),
+        "bsearch" => (c_bsearch, 0),
+        "sscanf" => (c_sscanf, 0),
+        _ => return None,
+    })
+}
+
+fn c_toupper(_g: &mut Guest, c: &mut Cpu, m: &mut Mem) {
+    let v = arg(c, m, 0);
+    ret(c, if (b'a' as u32..=b'z' as u32).contains(&v) { v - 32 } else { v });
+}
+
+fn c_isalpha(_g: &mut Guest, c: &mut Cpu, m: &mut Mem) {
+    let v = arg(c, m, 0);
+    ret(c, if v < 0x80 && (v as u8).is_ascii_alphabetic() { 0x103 & if (v as u8).is_ascii_uppercase() { 0x101 } else { 0x102 } } else { 0 });
+}
+
+fn c_isdigit(_g: &mut Guest, c: &mut Cpu, m: &mut Mem) {
+    let v = arg(c, m, 0);
+    ret(c, if v < 0x80 && (v as u8).is_ascii_digit() { 4 } else { 0 });
+}
+
+fn c_isspace(_g: &mut Guest, c: &mut Cpu, m: &mut Mem) {
+    let v = arg(c, m, 0);
+    ret(c, if v == 0x20 || (9..=13).contains(&v) { 8 } else { 0 });
+}
+
+fn c_purecall(_g: &mut Guest, c: &mut Cpu, _m: &mut Mem) {
+    ss_rs_ng_xrt::trap("pure virtual call", c.ret_to);
+}
+
+/// `_itoa(value, buf, radix)`: negative only in radix 10, as msvcrt.
+fn c_itoa(_g: &mut Guest, c: &mut Cpu, m: &mut Mem) {
+    let (v, buf, radix) = (arg(c, m, 0), arg(c, m, 1), arg(c, m, 2).clamp(2, 36));
+    let (neg, mut u) = if radix == 10 && (v as i32) < 0 { (true, (v as i32).unsigned_abs()) } else { (false, v) };
+    let mut digits = Vec::new();
+    loop {
+        let d = (u % radix) as u8;
+        digits.push(if d < 10 { b'0' + d } else { b'a' + d - 10 });
+        u /= radix;
+        if u == 0 {
+            break;
+        }
     }
+    if neg {
+        digits.push(b'-');
+    }
+    digits.reverse();
+    digits.push(0);
+    m.write(buf, &digits);
+    ret(c, buf);
+}
+
+/// The longest prefix of `s` (after white space) that reads as a decimal
+/// floating-point number, and its value.
+fn parse_double(s: &[u8]) -> (usize, f64) {
+    let mut k = s.iter().take_while(|b| b.is_ascii_whitespace()).count();
+    let start = k;
+    if k < s.len() && (s[k] == b'+' || s[k] == b'-') {
+        k += 1;
+    }
+    let digits = |k: &mut usize| {
+        let s0 = *k;
+        while *k < s.len() && s[*k].is_ascii_digit() {
+            *k += 1;
+        }
+        *k - s0
+    };
+    let mut n = digits(&mut k);
+    if k < s.len() && s[k] == b'.' {
+        k += 1;
+        n += digits(&mut k);
+    }
+    if n == 0 {
+        return (0, 0.0);
+    }
+    if k < s.len() && (s[k] == b'e' || s[k] == b'E') {
+        let mut e = k + 1;
+        if e < s.len() && (s[e] == b'+' || s[e] == b'-') {
+            e += 1;
+        }
+        if digits(&mut e) > 0 {
+            k = e;
+        }
+    }
+    let v = std::str::from_utf8(&s[start..k]).ok().and_then(|t| t.parse::<f64>().ok()).unwrap_or(0.0);
+    (k, v)
+}
+
+/// `atof(s)`: a double, returned in ST(0) as cdecl returns one.
+fn c_atof(_g: &mut Guest, c: &mut Cpu, m: &mut Mem) {
+    let s = gstr(m, arg(c, m, 0), 512);
+    c.fpush(parse_double(&s).1);
+}
+
+/// `bsearch(key, base, num, width, compare)` with msvcrt's halving, so the
+/// comparisons happen in the same order; `compare` is guest code.
+fn c_bsearch(g: &mut Guest, c: &mut Cpu, m: &mut Mem) {
+    let (key, base, mut num, width, cmp) = (arg(c, m, 0), arg(c, m, 1), arg(c, m, 2), arg(c, m, 3), arg(c, m, 4));
+    let mut lo = base;
+    let mut hi = base.wrapping_add(num.wrapping_sub(1).wrapping_mul(width));
+    let call = |g: &mut Guest, c: &mut Cpu, m: &mut Mem, e: u32| g.call_nested_args(c, m, cmp, &[key, e]) as i32;
+    let mut found = 0;
+    while num != 0 && lo <= hi {
+        let half = num / 2;
+        if half != 0 {
+            let mid = lo.wrapping_add(if num & 1 != 0 { half } else { half - 1 }.wrapping_mul(width));
+            let r = call(g, c, m, mid);
+            if r == 0 {
+                found = mid;
+                break;
+            } else if r < 0 {
+                hi = mid.wrapping_sub(width);
+                num = if num & 1 != 0 { half } else { half - 1 };
+            } else {
+                lo = mid.wrapping_add(width);
+                num = half;
+            }
+        } else {
+            if call(g, c, m, lo) == 0 {
+                found = lo;
+            }
+            break;
+        }
+    }
+    ret(c, found);
+}
+
+/// `sscanf(s, fmt, ...)` for the conversions a vendor module uses:
+/// %d %i %u %x %ld %lu %lx %f %lf %s %c %n and literal text. Returns how many
+/// were assigned, or -1 when the input ends before the first.
+fn c_sscanf(_g: &mut Guest, c: &mut Cpu, m: &mut Mem) {
+    let s = gstr(m, arg(c, m, 0), 4096);
+    let f = gstr(m, arg(c, m, 1), 512);
+    let (mut si, mut fi, mut argi, mut n) = (0usize, 0usize, 2u32, 0u32);
+    let ws = |b: u8| b == b' ' || (9..=13).contains(&b);
+    while fi < f.len() {
+        let ch = f[fi];
+        if ws(ch) {
+            while fi < f.len() && ws(f[fi]) {
+                fi += 1;
+            }
+            while si < s.len() && ws(s[si]) {
+                si += 1;
+            }
+            continue;
+        }
+        if ch != b'%' || f.get(fi + 1) == Some(&b'%') {
+            let lit = if ch == b'%' { fi += 1; b'%' } else { ch };
+            if s.get(si) != Some(&lit) {
+                break;
+            }
+            si += 1;
+            fi += 1;
+            continue;
+        }
+        fi += 1;
+        let skip = f.get(fi) == Some(&b'*');
+        if skip {
+            fi += 1;
+        }
+        let mut width = 0usize;
+        while fi < f.len() && f[fi].is_ascii_digit() {
+            width = width * 10 + (f[fi] - b'0') as usize;
+            fi += 1;
+        }
+        let mut long = false;
+        while fi < f.len() && matches!(f[fi], b'l' | b'h') {
+            long |= f[fi] == b'l';
+            fi += 1;
+        }
+        let conv = match f.get(fi) {
+            Some(&v) => v,
+            None => break,
+        };
+        fi += 1;
+        if conv != b'c' && conv != b'n' {
+            while si < s.len() && ws(s[si]) {
+                si += 1;
+            }
+        }
+        if si >= s.len() && conv != b'n' {
+            if n == 0 {
+                ret(c, 0xffff_ffff);
+                return;
+            }
+            break;
+        }
+        let lim = if width == 0 { s.len() } else { (si + width).min(s.len()) };
+        let dst = if skip { 0 } else { arg(c, m, argi) };
+        match conv {
+            b'd' | b'i' | b'u' | b'x' | b'X' => {
+                let radix = if matches!(conv, b'x' | b'X') { 16 } else { 10 };
+                let mut k = si;
+                let neg = k < lim && s[k] == b'-';
+                if k < lim && (s[k] == b'-' || s[k] == b'+') {
+                    k += 1;
+                }
+                let d0 = k;
+                let mut v: u32 = 0;
+                while k < lim && (s[k] as char).is_digit(radix) {
+                    v = v.wrapping_mul(radix).wrapping_add((s[k] as char).to_digit(radix).unwrap());
+                    k += 1;
+                }
+                if k == d0 {
+                    break;
+                }
+                si = k;
+                if !skip {
+                    m.w32(dst, if neg { v.wrapping_neg() } else { v });
+                }
+            }
+            b'f' | b'e' | b'g' => {
+                let (used, v) = parse_double(&s[si..lim]);
+                if used == 0 {
+                    break;
+                }
+                si += used;
+                if !skip {
+                    if long {
+                        m.write(dst, &v.to_le_bytes());
+                    } else {
+                        m.write(dst, &(v as f32).to_le_bytes());
+                    }
+                }
+            }
+            b's' => {
+                let k0 = si;
+                while si < lim && !ws(s[si]) {
+                    si += 1;
+                }
+                if !skip {
+                    let mut out = s[k0..si].to_vec();
+                    out.push(0);
+                    m.write(dst, &out);
+                }
+            }
+            b'c' => {
+                let k = if width == 0 { 1 } else { width }.min(s.len() - si);
+                if !skip {
+                    m.write(dst, &s[si..si + k]);
+                }
+                si += k;
+            }
+            b'n' => {
+                if !skip {
+                    m.w32(dst, si as u32);
+                }
+                argi += 1;
+                continue;
+            }
+            _ => break,
+        }
+        if !skip {
+            argi += 1;
+            n += 1;
+        }
+    }
+    ret(c, n);
 }
 
 fn nop(_g: &mut Guest, _c: &mut Cpu, _m: &mut Mem) {}
@@ -97,7 +371,7 @@ fn ret_m1(_g: &mut Guest, c: &mut Cpu, _m: &mut Mem) {
 fn k_load_library(g: &mut Guest, c: &mut Cpu, m: &mut Mem) {
     let name = gstring(m, arg(c, m, 0), 300);
     match g.mod_load(c, m, &name) {
-        Some(k) => ret(c, g.pack.modules[k].base),
+        Some(h) => ret(c, h),
         None => {
             g.lasterr = 126;
             ret(c, 0);
@@ -108,15 +382,12 @@ fn k_load_library(g: &mut Guest, c: &mut Cpu, m: &mut Mem) {
 fn k_get_proc_address(g: &mut Guest, c: &mut Cpu, m: &mut Mem) {
     let h = arg(c, m, 0);
     let p = arg(c, m, 1);
-    let mut r = 0;
-    if let Some(md) = g.pack.modules.iter().find(|x| x.base == h) {
-        if p < 0x10000 {
-            r = md.ordinals.iter().find(|o| o.0 as u32 == p).map_or(0, |o| o.1);
-        } else {
-            let n = gstring(m, p, 128);
-            r = md.exports.iter().find(|e| e.0 == n).map_or(0, |e| e.1);
-        }
+    let r = if p < 0x10000 {
+        g.export_of(h, None, p as u16)
+    } else {
+        g.export_of(h, Some(&gstring(m, p, 128)), 0)
     }
+    .unwrap_or(0);
     if r == 0 {
         g.lasterr = 127;
     }
