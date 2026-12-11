@@ -32,6 +32,11 @@ codegen-units = 256
 panic = "abort"
 debug = "line-tables-only"
 
+# As in ss-rs-ng's Cargo.toml: the baked voices' 400 MB rlib stays out of
+# sccache, and so out of CI's 10 GB cache.
+[profile.release.package.ss-rs-ng-voice]
+incremental = true
+
 # An unoptimised engine renders a sentence in seconds; keep the app itself
 # debuggable and the engine fast.
 [profile.dev.package."*"]

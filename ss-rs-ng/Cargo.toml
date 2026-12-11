@@ -32,5 +32,11 @@ panic = "abort"
 debug = "line-tables-only"
 strip = false
 
+# The baked voice data compiles in seconds but makes a 400 MB rlib, one per
+# target; sccache does not cache an incremental crate, so it stays out of
+# CI's 10 GB cache and leaves room for the engine crates.
+[profile.release.package.ss-rs-ng-voice]
+incremental = true
+
 [profile.dev.package."*"]
 opt-level = 3
