@@ -35,7 +35,7 @@ LANGUAGE = {
     "daniel": "British English", "emily": "British English",
     "karen": "Australian English", "lee": "Australian English",
     "isabel": "Spanish", "paulina": "Mexican Spanish",
-    "kyoko": "Japanese", "narae": "Korean",
+    "kyoko": "Japanese", "narae": "Korean", "felix": "Canadian French",
 }
 # The code page the voice's language reads (its transliterator's header).
 CODEPAGE = {"kyoko": "cp932", "narae": "cp949"}
@@ -63,9 +63,10 @@ def main():
     ap.add_argument("--exe", default=os.path.join(NG, "target", "release", "ss-rs-ng"))
     ap.add_argument("--native", default=os.path.join(NG, "oracle", "native", "build", "rs_native.exe"))
     ap.add_argument("--jobs", type=int, default=os.cpu_count())
+    ap.add_argument("--language", help="the language its header names, for a voice LANGUAGE does not list")
     a = ap.parse_args()
     speech = a.speech or os.path.join(ROOT, INSTALL[a.pack], "speech")
-    lang = LANGUAGE[a.voice.lower()]
+    lang = a.language or LANGUAGE[a.voice.lower()]
     pre = "\x1b\\vol=%d\\" % VOLUME[a.pack]
     lines = lines_of(a.corpus)
     tmp = tempfile.mkdtemp(prefix="ssrsng_gate_")

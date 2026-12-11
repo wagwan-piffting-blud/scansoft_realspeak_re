@@ -2927,6 +2927,134 @@ dependencies = [
 name = "ss-rs-ng-eng"
 version = "0.1.0"
 dependencies = [
+ "ss-rs-ng-eng-rs-p0",
+ "ss-rs-ng-eng-rs-p1",
+ "ss-rs-ng-eng-rs-p10",
+ "ss-rs-ng-eng-rs-p11",
+ "ss-rs-ng-eng-rs-p2",
+ "ss-rs-ng-eng-rs-p3",
+ "ss-rs-ng-eng-rs-p4",
+ "ss-rs-ng-eng-rs-p5",
+ "ss-rs-ng-eng-rs-p6",
+ "ss-rs-ng-eng-rs-p7",
+ "ss-rs-ng-eng-rs-p8",
+ "ss-rs-ng-eng-rs-p9",
+ "ss-rs-ng-eng-ss-p0",
+ "ss-rs-ng-eng-ss-p1",
+ "ss-rs-ng-eng-ss-p2",
+ "ss-rs-ng-eng-ss-p3",
+ "ss-rs-ng-xrt",
+]
+
+[[package]]
+name = "ss-rs-ng-eng-rs-p0"
+version = "0.1.0"
+dependencies = [
+ "ss-rs-ng-xrt",
+]
+
+[[package]]
+name = "ss-rs-ng-eng-rs-p1"
+version = "0.1.0"
+dependencies = [
+ "ss-rs-ng-xrt",
+]
+
+[[package]]
+name = "ss-rs-ng-eng-rs-p10"
+version = "0.1.0"
+dependencies = [
+ "ss-rs-ng-xrt",
+]
+
+[[package]]
+name = "ss-rs-ng-eng-rs-p11"
+version = "0.1.0"
+dependencies = [
+ "ss-rs-ng-xrt",
+]
+
+[[package]]
+name = "ss-rs-ng-eng-rs-p2"
+version = "0.1.0"
+dependencies = [
+ "ss-rs-ng-xrt",
+]
+
+[[package]]
+name = "ss-rs-ng-eng-rs-p3"
+version = "0.1.0"
+dependencies = [
+ "ss-rs-ng-xrt",
+]
+
+[[package]]
+name = "ss-rs-ng-eng-rs-p4"
+version = "0.1.0"
+dependencies = [
+ "ss-rs-ng-xrt",
+]
+
+[[package]]
+name = "ss-rs-ng-eng-rs-p5"
+version = "0.1.0"
+dependencies = [
+ "ss-rs-ng-xrt",
+]
+
+[[package]]
+name = "ss-rs-ng-eng-rs-p6"
+version = "0.1.0"
+dependencies = [
+ "ss-rs-ng-xrt",
+]
+
+[[package]]
+name = "ss-rs-ng-eng-rs-p7"
+version = "0.1.0"
+dependencies = [
+ "ss-rs-ng-xrt",
+]
+
+[[package]]
+name = "ss-rs-ng-eng-rs-p8"
+version = "0.1.0"
+dependencies = [
+ "ss-rs-ng-xrt",
+]
+
+[[package]]
+name = "ss-rs-ng-eng-rs-p9"
+version = "0.1.0"
+dependencies = [
+ "ss-rs-ng-xrt",
+]
+
+[[package]]
+name = "ss-rs-ng-eng-ss-p0"
+version = "0.1.0"
+dependencies = [
+ "ss-rs-ng-xrt",
+]
+
+[[package]]
+name = "ss-rs-ng-eng-ss-p1"
+version = "0.1.0"
+dependencies = [
+ "ss-rs-ng-xrt",
+]
+
+[[package]]
+name = "ss-rs-ng-eng-ss-p2"
+version = "0.1.0"
+dependencies = [
+ "ss-rs-ng-xrt",
+]
+
+[[package]]
+name = "ss-rs-ng-eng-ss-p3"
+version = "0.1.0"
+dependencies = [
  "ss-rs-ng-xrt",
 ]
 

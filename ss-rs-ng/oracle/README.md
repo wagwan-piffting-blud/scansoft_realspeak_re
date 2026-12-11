@@ -41,6 +41,10 @@ u32 ssft_ttsUnInitialize(void *hcls, u32 99999);
 `ssft_ttsSpeak` is the asynchronous version: it runs through `tts/comsyssvc` threads and
 `tts/audioout`. The oracle uses `ssft_ttsProcess`.
 
+The 2005 NextUp build (`rssoloapi` 4.0.0.6, shipped with Canadian French Felix) takes the
+folder above `speech` instead and appends `speech/` itself; given `speech` it returns
+0x80000000. `rs_native` and the host both try `speech` first and then its parent.
+
 Parameter ids. The API id is translated to a ttseg id; per `ssft_ttsSetParamList` @`0x10003620`:
 
 | API id | ttseg id | meaning |

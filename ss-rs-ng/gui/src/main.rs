@@ -115,6 +115,10 @@ fn sources_in(dir: &Path) -> Result<Vec<Source>, String> {
         .map(|f| Source::of(f.pack, f.voice, Some(shown.clone())))
         .collect();
     if out.is_empty() {
+        let unknown: Vec<String> = ss_rs_ng::installs_in(dir).into_iter().filter_map(|(_, p)| p.err()).collect();
+        if !unknown.is_empty() {
+            return Err(unknown.join("; "));
+        }
         return Err(format!(
             "{shown}: no voice whose files are all there; a voice's folder holds, for Isabel, \
              vf_isabel_full.dll, us_isabel_full.dat, vf_isabel_full_155mrf22_270_06.dat, g2p_spe.dll and stdpp_spe.dll"
@@ -357,6 +361,42 @@ mod tests {
         assert_eq!(names, ["Tom", "Samantha", "Jill", "Daniel", "Emily", "Karen", "Lee", "Isabel", "Paulina"]);
         assert!(found.iter().all(|s| s.pack == "realspeak" && s.path.as_deref().unwrap().ends_with("RealSpeak")));
         assert_eq!(found.iter().filter(|s| s.phonetic).count(), 3);
+    }
+
+    /// Both installs, nested as their installers put them, beside more
+    /// unrelated files than a scan once stopped at: every voice of each,
+    /// none taken from the other install.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_of_installs_offers_every_voice() {
+        let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let (rs, ss) = (docs.join("RealSpeak/speech"), docs.join("ScanSoft/speech"));
+        if !rs.is_dir() || !ss.is_dir() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("ssrsng-installs-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("ScanSoft/RealSpeakSolov4")).unwrap();
+        std::fs::create_dir_all(dir.join("NextUp-ScanSoft")).unwrap();
+        std::os::unix::fs::symlink(rs.canonicalize().unwrap(), dir.join("ScanSoft/RealSpeakSolov4/speech")).unwrap();
+        std::os::unix::fs::symlink(ss.canonicalize().unwrap(), dir.join("NextUp-ScanSoft/speech")).unwrap();
+        for d in 0..5 {
+            let junk = dir.join(format!("aaa{d}"));
+            std::fs::create_dir_all(&junk).unwrap();
+            for i in 0..5_000 {
+                std::fs::write(junk.join(format!("{i}.txt")), b"").unwrap();
+            }
+        }
+        let found = sources_in(&dir).unwrap();
+        let names: Vec<String> = found.iter().map(|s| format!("{}:{}", s.pack, s.voice)).collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        for want in ["Tom", "Samantha", "Jill", "Daniel", "Emily", "Karen", "Lee", "Isabel", "Paulina"] {
+            assert!(names.contains(&format!("realspeak:{want}")), "{names:?}");
+        }
+        for want in ["Tom", "Kyoko", "Narae"] {
+            assert!(names.contains(&format!("scansoft:{want}")), "{names:?}");
+        }
+        assert_eq!(names.len(), 12);
     }
 
     /// A flat folder of one voice's own files is that voice, spoken on the

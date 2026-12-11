@@ -38,8 +38,9 @@ OPTIONS:
                               any voice an install's headers name (Kyoko,
                               Narae, ...), which runs interpreted      [Tom]
         --voices <dir>        Where to look for a voice that is not built in:
-                              a folder of its files, a folder of such folders,
-                              or an install. Also looked in: $SSRSNG_VOICES,
+                              any folder holding voices' own folders or
+                              installs, of any engine build (one not translated
+                              runs interpreted). Also looked in: $SSRSNG_VOICES,
                               `voices` beside this program, the user's voices
                               folder (-V shows it), the vendor installs
         --volume <0-100>      Default: what the installed SAPI voice uses
@@ -50,7 +51,8 @@ OPTIONS:
         --serve               One request per line on standard input:
                               `<out path><TAB><text>`, one status line per reply
     -q, --quiet               Only errors
-    -V                        Program version and what is built in
+    -V                        Program version, what is built in, and the voices
+                              in each place (--voices and --speech first)
     -h, --help                This
 
 Text is UTF-8 (or, if it is not valid UTF-8, Latin-1) and is given to the
@@ -73,6 +75,8 @@ struct Args {
     raw: bool,
     serve: bool,
     quiet: bool,
+    /// `-V`: list the packs and where voices were found.
+    list: bool,
 }
 
 fn main() -> ExitCode {
@@ -99,6 +103,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
         raw: false,
         serve: false,
         quiet: false,
+        list: false,
     };
     let mut out = None;
     let mut pos = Vec::new();
@@ -111,12 +116,13 @@ fn parse(argv: &[String]) -> Result<Args, String> {
         };
         let num = |v: String, what: &str| v.parse::<u32>().map_err(|_| format!("{what} {v}: not a number"));
         match arg {
-            "-o" | "--out" => out = Some(next("--out")?),
-            "-f" | "--file" => a.file = Some(next("--file")?),
-            "--speech" => a.speech = Some(PathBuf::from(next("--speech")?)),
+            "-o" | "--out" => out = Some(home(next("--out")?)),
+            "-f" | "--file" => a.file = Some(home(next("--file")?)),
+            "--speech" => a.speech = Some(PathBuf::from(home(next("--speech")?))),
             "--version" => a.pack = Some(next("--version")?.to_ascii_lowercase()),
-            "--voice" => a.voice = next("--voice")?,
-            "--voices" => a.voices.push(PathBuf::from(next("--voices")?)),
+            "--voice" => a.voice = home(next("--voice")?),
+            "--voices" => a.voices.push(PathBuf::from(home(next("--voices")?))),
+            "-V" => a.list = true,
             "--volume" => a.volume = Some(num(next("--volume")?, "--volume")?.min(100)),
             "--speed" => a.speed = Some(num(next("--speed")?, "--speed")?),
             "--raw" => a.raw = true,
@@ -148,9 +154,23 @@ fn parse(argv: &[String]) -> Result<Args, String> {
         return Err(format!("`{p}`: too many arguments; quote the text if it has spaces (try --help)"));
     }
     if let Some(o) = out {
-        a.out = o;
+        a.out = home(o);
     }
     Ok(a)
+}
+
+/// A leading `~` as the home folder, for a path given quoted (or from a
+/// shell that leaves it).
+fn home(p: String) -> String {
+    let rest = match p.strip_prefix('~') {
+        Some(r) if r.is_empty() || r.starts_with('/') || r.starts_with('\\') => r.to_string(),
+        _ => return p,
+    };
+    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    match std::env::var_os(var) {
+        Some(h) => format!("{}{rest}", h.to_string_lossy()),
+        None => p,
+    }
 }
 
 fn write_out(path: &str, bytes: &[u8]) -> Result<(), String> {
@@ -181,7 +201,8 @@ fn run() -> Result<(), String> {
         print!("{USAGE}");
         return Ok(());
     }
-    if argv.iter().any(|a| a == "-V") {
+    let a = parse(&argv)?;
+    if a.list {
         println!("ss-rs-ng {}", env!("CARGO_PKG_VERSION"));
         for name in ss_rs_ng::PACKS {
             let (pack, tree) = ss_rs_ng::pack_named(name)?;
@@ -203,16 +224,20 @@ fn run() -> Result<(), String> {
         if let Some(d) = ss_rs_ng::user_voices() {
             println!("your voices folder: {}{}", d.display(), if d.is_dir() { "" } else { " (not made yet)" });
         }
-        for r in ss_rs_ng::voice_roots() {
+        for r in a.voices.iter().cloned().chain(a.speech.iter().cloned()).chain(ss_rs_ng::voice_roots()) {
             let found: Vec<String> = ss_rs_ng::voices_in(&r)
                 .iter()
-                .map(|f| format!("{} ({})", f.voice.name, ss_rs_ng::engine_name(f.pack)))
+                .map(|f| format!("{} ({})", f.voice.name, ss_rs_ng::voice_engine(f.pack, f.voice)))
                 .collect();
             println!("  {}: {}", r.display(), if found.is_empty() { "no voices".to_string() } else { found.join(", ") });
+            for (_, why) in ss_rs_ng::installs_in(&r) {
+                if let Err(e) = why {
+                    println!("    {e}");
+                }
+            }
         }
         return Ok(());
     }
-    let a = parse(&argv)?;
     let (pack, voice, be, from) = match &a.speech {
         Some(dir) => {
             let (pack, be, from) = ss_rs_ng::backend(Some(dir), a.pack.as_deref())?;

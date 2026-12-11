@@ -178,6 +178,18 @@ int main(int argc, char **argv)
 
     r = p_init(speech, hcls);
     printf("ssft_ttsInitialize -> %08x  hcls=%p/%u\n", r, hcls[0], (u32)(size_t)hcls[1]);
+    if (r) {
+        /* The 2005 NextUp build looks for <path>\speech itself. */
+        char parent[MAX_PATH];
+        char *cut;
+        snprintf(parent, sizeof(parent), "%s", speech);
+        cut = strrchr(parent, '\\');
+        if (cut) {
+            *cut = 0;
+            r = p_init(parent, hcls);
+            printf("ssft_ttsInitialize(\"%s\") -> %08x  hcls=%p/%u\n", parent, r, hcls[0], (u32)(size_t)hcls[1]);
+        }
+    }
     if (r) return 1;
     r = p_open(hcls[0], (u32)(size_t)hcls[1], product, hinst, NULL);
     printf("ssft_ttsOpen(\"%s\") -> %08x  hinst=%p/%08x\n", product, r, hinst[0], (u32)(size_t)hinst[1]);

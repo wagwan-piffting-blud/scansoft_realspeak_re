@@ -48,10 +48,16 @@ pub struct Voice {
     pub shown: &'static str,
     /// The Windows code page the voice's language reads its text in.
     pub codepage: u16,
+    /// Its voicefont DLL, lower-case, relative to `speech`, as its header
+    /// names it; empty for `components/voicefont/vf_<name>_full.dll`.
+    pub vf: &'static str,
+    /// The engine it is spoken by when that is not a translated one
+    /// (`ScanSoft 4.0.0.6`); empty for the pack's.
+    pub engine: &'static str,
 }
 
 const fn v(name: &'static str, pack: &'static str, language: &'static str, shown: &'static str) -> Voice {
-    Voice { name, pack, language, shown, codepage: 1252 }
+    Voice { name, pack, language, shown, codepage: 1252, vf: "", engine: "" }
 }
 
 /// A tag's text in a vendor header (`<NAME>Kyoko</NAME>`).
@@ -62,11 +68,11 @@ fn tag(hdr: &str, t: &str) -> Option<String> {
     Some(hdr[s..e].trim().to_string())
 }
 
-/// The voices an install's headers name that the table does not have:
-/// every `rssolov4/<lang>/rssolo_vf_<voice>_full.hdr`, with its language's
-/// name (`rssolo_<lang>.hdr`) and code page (the `Windows-NNN` its
-/// transliterator's header names). Their modules are run by the
-/// interpreter.
+/// Every voice an install's headers name: each `rssolov4/<lang>/*.hdr` of
+/// type VOICEFONT, with its DLL, its language's name (`rssolo_<lang>.hdr`)
+/// and code page (the `Windows-NNN` its transliterator's header names). A
+/// voice the table has comes back as the table's when its DLL is where the
+/// table expects it. Modules nothing translated are run by the interpreter.
 pub fn header_voices(speech: &Path, pack: &'static Pack) -> Vec<&'static Voice> {
     let root = find_ci(speech, "rssolov4");
     let read = |p: PathBuf| std::fs::read(p).map(|b| String::from_utf8_lossy(&b).into_owned()).ok();
@@ -75,16 +81,34 @@ pub fn header_voices(speech: &Path, pack: &'static Pack) -> Vec<&'static Voice> 
         .unwrap_or_default();
     let mut out: Vec<&'static Voice> = Vec::new();
     let Ok(langs) = std::fs::read_dir(&root) else { return out };
+    let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    let engine = foreign_engine(speech).map(|v| leak(format!("{} {v}", engine_name(pack).split(' ').next().unwrap_or(""))));
     for dir in langs.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir()) {
         let Ok(files) = std::fs::read_dir(&dir) else { continue };
         for f in files.filter_map(|e| e.ok()).map(|e| e.path()) {
             let fname = f.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-            if !(fname.starts_with("rssolo_vf_") && fname.ends_with("_full.hdr")) {
+            if !fname.ends_with(".hdr") {
                 continue;
             }
             let Some(hdr) = read(f.clone()) else { continue };
-            let (Some(name), Some(code)) = (tag(&hdr, "NAME"), tag(&hdr, "LANGUAGE")) else { continue };
-            if voices(pack).any(|v| v.name.eq_ignore_ascii_case(&name)) || out.iter().any(|v| v.name == name) {
+            if !tag(&hdr, "COMPTYPE").is_some_and(|t| t.eq_ignore_ascii_case("VOICEFONT")) {
+                continue;
+            }
+            let (Some(name), Some(code), Some(comp)) = (tag(&hdr, "NAME"), tag(&hdr, "LANGUAGE"), tag(&hdr, "COMPONENT"))
+            else {
+                continue;
+            };
+            if out.iter().any(|v| v.name.eq_ignore_ascii_case(&name)) {
+                continue;
+            }
+            let vf = comp.replace('\\', "/").to_ascii_lowercase();
+            let known = voices(pack).find(|v| v.name.eq_ignore_ascii_case(&name));
+            if let Some(k) = known.filter(|k| voicefont(k) == vf && engine.is_none()) {
+                out.push(k);
+                continue;
+            }
+            if let Some(k) = known {
+                out.push(Box::leak(Box::new(Voice { vf: leak(vf), engine: engine.unwrap_or(""), ..*k })));
                 continue;
             }
             let lc = code.to_ascii_lowercase();
@@ -99,13 +123,14 @@ pub fn header_voices(speech: &Path, pack: &'static Pack) -> Vec<&'static Voice> 
                 .and_then(|n| n.rsplit('-').next().and_then(|d| d.trim().parse::<u16>().ok()))
                 .or_else(|| xlit.as_ref().and_then(|c| c.trim_end_matches(".dll").rsplit('_').next()?.parse().ok()))
                 .unwrap_or(1252);
-            let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
             out.push(Box::leak(Box::new(Voice {
                 name: leak(name),
                 pack: pack.name,
                 language: leak(language.clone()),
                 shown: leak(language),
                 codepage,
+                vf: leak(vf),
+                engine: engine.unwrap_or(""),
             })));
         }
     }
@@ -188,7 +213,11 @@ pub fn voice(pack: &Pack, name: &str) -> Result<&'static Voice, String> {
 
 /// The voice's voicefont DLL, relative to `speech`, lower-case.
 pub fn voicefont(v: &Voice) -> String {
-    format!("components/voicefont/vf_{}_full.dll", v.name.to_ascii_lowercase())
+    if v.vf.is_empty() {
+        format!("components/voicefont/vf_{}_full.dll", v.name.to_ascii_lowercase())
+    } else {
+        v.vf.to_string()
+    }
 }
 
 /// Whether `backend` holds `v`'s files, judged by its voicefont DLL.
@@ -259,51 +288,103 @@ pub fn user_voices() -> Option<PathBuf> {
     base.map(|b| b.join("ss-rs-ng").join("voices"))
 }
 
-/// Every file under `dir`, a few levels down, by lower-case name.
+/// The files under `dir` that a voice can need, by lower-case name: every
+/// name on a translated voice's list. Bounded by depth and by the number of
+/// folders looked into, not by what else the folder holds.
 fn index(dir: &Path) -> Vec<(String, PathBuf)> {
+    let mut wanted: Vec<&str> = Vec::new();
+    for v in VOICES {
+        for rel in ss_rs_ng_voice::list(v.pack, &v.name.to_ascii_lowercase()).unwrap_or(&[]) {
+            wanted.push(rel.rsplit('/').next().unwrap_or(rel));
+        }
+    }
+    wanted.push("rssoloapi.dll");
+    wanted.sort_unstable();
+    wanted.dedup();
     let mut out = Vec::new();
     let mut todo = vec![(dir.to_path_buf(), 0)];
+    let mut dirs = 0;
     while let Some((d, depth)) = todo.pop() {
+        dirs += 1;
+        if dirs > 200_000 {
+            break;
+        }
         let Ok(rd) = std::fs::read_dir(&d) else { continue };
         for e in rd.filter_map(|e| e.ok()) {
             let p = e.path();
             if p.is_dir() {
-                if depth < 5 {
+                if depth < 8 {
                     todo.push((p, depth + 1));
                 }
-            } else if out.len() < 20_000 {
-                out.push((e.file_name().to_string_lossy().to_ascii_lowercase(), p));
+                continue;
+            }
+            let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+            if wanted.binary_search(&name.as_str()).is_ok() {
+                out.push((name, p));
             }
         }
     }
     out
 }
 
-/// The voices whose files are all under `dir`: an install, one voice's
-/// folder, or a folder of them. Each is spoken by the engine files built in
-/// with the voice's own laid over them; files the build does not carry come
-/// from `dir` too, so an install works with any build. A voicefont DLL that
-/// is not the one translated does not count.
-pub fn voices_in(dir: &Path) -> Vec<Found> {
-    let files = index(dir);
-    let get = |name: &str| files.iter().find(|f| f.0 == name).map(|f| f.1.clone());
+/// The `speech` folders of the installs among `files`: where a
+/// `components/common/rssoloapi.dll` is.
+fn installs(files: &[(String, PathBuf)]) -> Vec<PathBuf> {
+    let named = |p: Option<&Path>, n: &str| p.and_then(Path::file_name).is_some_and(|f| f.eq_ignore_ascii_case(n));
+    let mut out: Vec<PathBuf> = Vec::new();
+    for (name, p) in files {
+        let common = p.parent();
+        let components = common.and_then(Path::parent);
+        if name == "rssoloapi.dll" && named(common, "common") && named(components, "components") {
+            if let Some(speech) = components.and_then(Path::parent) {
+                if !out.iter().any(|o| o == speech) {
+                    out.push(speech.to_path_buf());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The installs under `dir`, each with its pack or why it has none.
+pub fn installs_in(dir: &Path) -> Vec<(PathBuf, Result<&'static Pack, String>)> {
+    installs(&index(dir))
+        .into_iter()
+        .map(|s| {
+            let p = detect(&s);
+            (s, p)
+        })
+        .collect()
+}
+
+/// The translated voices whose files are all among `files`, each spoken by
+/// the engine files built in with the voice's own laid over them; files the
+/// build does not carry come from `files` too. Only a voicefont DLL that is
+/// the one translated counts, and each file is taken from as near it as
+/// there is one.
+fn translated(files: &[&(String, PathBuf)], from: &Path) -> Vec<Found> {
+    let shared = |a: &Path, b: &Path| a.components().zip(b.components()).take_while(|(x, y)| x == y).count();
     let mut out = Vec::new();
     for pack in [&ss_rs_ng_eng::rs::PACK, &ss_rs_ng_eng::ss::PACK] {
         let tree = built_in(pack);
         for v in voices(pack) {
             let lower = v.name.to_ascii_lowercase();
             let module = format!("vf_{lower}_full");
-            let Some(vf) = get(&format!("{module}.dll")) else { continue };
-            let want = pack.modules.iter().find(|m| m.name == module).map(|m| m.sha256);
-            if std::fs::read(&vf).map(|b| Some(sha256::hex(&b))).unwrap_or(None).as_deref() != want {
-                continue;
-            }
+            let Some(want) = pack.modules.iter().find(|m| m.name == module).map(|m| m.sha256) else { continue };
+            let dll = format!("{module}.dll");
+            let vf = files
+                .iter()
+                .filter(|f| f.0 == dll)
+                .map(|f| &f.1)
+                .find(|p| std::fs::read(p).is_ok_and(|b| sha256::hex(&b) == want));
+            let Some(vf) = vf else { continue };
             let Some(list) = ss_rs_ng_voice::list(pack.name, &lower) else { continue };
             let mut laid = Vec::new();
             let mut complete = true;
             for rel in list.iter().filter(|rel| !tree.iter().any(|e| e.0 == **rel)) {
-                match get(rel.rsplit('/').next().unwrap_or(rel)) {
-                    Some(p) => laid.push((rel.to_string(), p)),
+                let name = rel.rsplit('/').next().unwrap_or(rel);
+                match files.iter().filter(|f| f.0 == name).max_by_key(|f| shared(&f.1, vf)) {
+                    Some(f) => laid.push((rel.to_string(), f.1.clone())),
                     None => {
                         complete = false;
                         break;
@@ -311,19 +392,42 @@ pub fn voices_in(dir: &Path) -> Vec<Found> {
                 }
             }
             if complete {
-                out.push(Found { pack, voice: v, backend: Backend::Overlay(tree, laid), from: dir.to_path_buf() });
+                out.push(Found { pack, voice: v, backend: Backend::Overlay(tree, laid), from: from.to_path_buf() });
             }
         }
     }
-    // A whole install can hold voices nothing translated; they run from it.
-    if let Some(speech) = find_speech(dir) {
-        if let Ok(pack) = detect(&speech) {
-            for v in header_voices(&speech, pack) {
+    out
+}
+
+/// The voices under `dir`: any number of installs, voices' own folders, or
+/// both, at any depth. A translated voice runs on the engine built in;
+/// any other voice in an install, or one whose DLL is another build, runs
+/// from that install. Each pack's voice of a name is listed once.
+pub fn voices_in(dir: &Path) -> Vec<Found> {
+    let files = index(dir);
+    let speeches = installs(&files);
+    let mut out: Vec<Found> = Vec::new();
+    let add = |out: &mut Vec<Found>, f: Found| {
+        if !out.iter().any(|o| o.pack.name == f.pack.name && o.voice.name.eq_ignore_ascii_case(f.voice.name)) {
+            out.push(f);
+        }
+    };
+    for speech in &speeches {
+        let mine: Vec<&(String, PathBuf)> = files.iter().filter(|f| f.1.starts_with(speech)).collect();
+        for f in translated(&mine, dir) {
+            add(&mut out, f);
+        }
+        if let Ok(pack) = detect(speech) {
+            for v in header_voices(speech, pack) {
                 if has_voice(&Backend::Disk(speech.clone()), v) {
-                    out.push(Found { pack, voice: v, backend: Backend::Disk(speech.clone()), from: dir.to_path_buf() });
+                    add(&mut out, Found { pack, voice: v, backend: Backend::Disk(speech.clone()), from: dir.to_path_buf() });
                 }
             }
         }
+    }
+    let loose: Vec<&(String, PathBuf)> = files.iter().filter(|f| !speeches.iter().any(|s| f.1.starts_with(s))).collect();
+    for f in translated(&loose, dir) {
+        add(&mut out, f);
     }
     out
 }
@@ -376,15 +480,18 @@ pub fn find_voice(name: &str, pack: Option<&str>, extra: &[PathBuf]) -> Result<F
             }
         }
     }
-    if !known {
-        let all: Vec<&str> = VOICES.iter().map(|v| v.name).collect();
-        return Err(format!("no voice {name}: there are {}", all.join(", ")));
-    }
     let roots: Vec<PathBuf> = extra.iter().cloned().chain(voice_roots()).collect();
     for r in &roots {
         if let Some(f) = voices_in(r).into_iter().find(|f| fits(f) && f.voice.name.eq_ignore_ascii_case(name)) {
             return Ok(f);
         }
+    }
+    if !known {
+        let all: Vec<&str> = VOICES.iter().map(|v| v.name).collect();
+        return Err(format!(
+            "no voice {name}: there are {}, and any other in an install given with --voices or --speech",
+            all.join(", ")
+        ));
     }
     let (pk, v) = packs.iter().find_map(|pk| voice(pk, name).ok().map(|v| (*pk, v))).unwrap();
     // A voice folder only lays its own files over the built-in engine.
@@ -407,7 +514,16 @@ pub fn find_voice(name: &str, pack: Option<&str>, extra: &[PathBuf]) -> Result<F
 
 /// "RealSpeak 2006 Isabel (Castilian Spanish)".
 pub fn display_name(pack: &Pack, v: &Voice) -> String {
-    format!("{} {} ({})", engine_name(pack), v.name, v.shown)
+    format!("{} {} ({})", voice_engine(pack, v), v.name, v.shown)
+}
+
+/// The engine `v` is spoken by: the pack's, or the install's own build.
+pub fn voice_engine(pack: &Pack, v: &Voice) -> &'static str {
+    if v.engine.is_empty() {
+        engine_name(pack)
+    } else {
+        v.engine
+    }
 }
 
 /// What the installed SAPI voice sends, so output matches it.
@@ -472,17 +588,59 @@ pub fn find_speech(dir: &Path) -> Option<PathBuf> {
 }
 
 /// The pack an install is, from its `rssoloapi.dll`: each translated pack
-/// knows the SHA-256 of the one it was made from.
+/// knows the SHA-256 of the one it was made from. Another build is told by
+/// its version (4.0.2.x is RealSpeak 2006's line, older ScanSoft's), and
+/// runs wholly in the interpreter.
 pub fn detect(speech: &Path) -> Result<&'static Pack, String> {
     let p = find_ci(speech, API);
     let bytes = std::fs::read(&p).map_err(|e| format!("{}: {e} (is --speech the `speech` directory?)", p.display()))?;
-    let sum = sha256::hex(&bytes);
-    for pack in [&ss_rs_ng_eng::rs::PACK, &ss_rs_ng_eng::ss::PACK] {
-        if pack.modules.iter().any(|m| m.name == "rssoloapi" && m.sha256 == sum) {
-            return Ok(pack);
-        }
+    if let Some(pack) = translated_pack(&bytes) {
+        return Ok(pack);
     }
-    Err(format!("{}: unknown engine (sha256 {sum}); only ScanSoft 2004 and RealSpeak Solo v4 2006 are translated", p.display()))
+    if !bytes.starts_with(b"MZ") {
+        return Err(format!("{}: not a DLL", p.display()));
+    }
+    let v = file_version(&bytes).unwrap_or_default();
+    Ok(if v.len() == 4 && v[2] >= 2 { &ss_rs_ng_eng::rs::PACK } else { &ss_rs_ng_eng::ss::PACK })
+}
+
+fn translated_pack(api: &[u8]) -> Option<&'static Pack> {
+    let sum = sha256::hex(api);
+    [&ss_rs_ng_eng::rs::PACK, &ss_rs_ng_eng::ss::PACK]
+        .into_iter()
+        .find(|pack| pack.modules.iter().any(|m| m.name == "rssoloapi" && m.sha256 == sum))
+}
+
+/// The engine at `speech` when it is a build nothing was translated from:
+/// its version, `4.0.0.6`.
+pub fn foreign_engine(speech: &Path) -> Option<String> {
+    let bytes = std::fs::read(find_ci(speech, API)).ok()?;
+    if translated_pack(&bytes).is_some() {
+        return None;
+    }
+    let v = file_version(&bytes).map(|v| v.iter().map(u32::to_string).collect::<Vec<_>>().join("."));
+    Some(v.unwrap_or_else(|| "of unknown version".into()))
+}
+
+/// A PE file's `FileVersion` string from its version resource, as numbers
+/// (`4, 0, 0, 6` and `4.00.03` alike).
+fn file_version(pe: &[u8]) -> Option<Vec<u32>> {
+    let key: Vec<u8> = "FileVersion\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut i = pe.windows(key.len()).position(|w| w == key.as_slice())? + key.len();
+    while i + 1 < pe.len() && pe[i] == 0 && pe[i + 1] == 0 {
+        i += 2;
+    }
+    let mut s = String::new();
+    while i + 1 < pe.len() {
+        let u = u16::from_le_bytes([pe[i], pe[i + 1]]);
+        if u == 0 {
+            break;
+        }
+        s.push(char::from_u32(u as u32)?);
+        i += 2;
+    }
+    let v: Vec<u32> = s.split([',', '.']).map(|x| x.trim().parse().ok()).collect::<Option<_>>()?;
+    (!v.is_empty()).then_some(v)
 }
 
 /// Where the voice files come from: `speech` when given (its pack detected

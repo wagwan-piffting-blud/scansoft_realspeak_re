@@ -50,10 +50,16 @@ ss-rs-ng --speech ../ScanSoft/speech --voice Narae "안녕하세요. 오늘 날�
 
 That is how the 2004 install's Japanese Kyoko and Korean Narae speak, both identical to the real
 engine (`oracle/corpus_ja.txt`, `oracle/corpus_ko.txt`), with their text converted to code pages
-932 and 949. A voice of another engine build works the same way when its voicefont or front end
-differs from the one translated; the engine's own DLLs (`rssoloapi`, `ttsengine`, …) must be
-the translated builds. A module that imports a C library function with no stand-in here is
-refused, and the message names it.
+932 and 949. A voicefont or front end of another build than the one translated runs the same way.
+
+An install whose engine is itself another build runs wholly in the interpreter, at about 6×
+real time. NextUp shipped each voice with the engine current at the time, so its installs come
+in more builds than the two translated: Canadian French Felix brings ScanSoft 4.0.0.6 (2005),
+whose `ssft_ttsInitialize` wants the folder above `speech`. It speaks identically to its own
+engine (`oracle/corpus_fr.txt`, 12/12, and 20/20 in English); every RealSpeak module forced
+through the interpreter does too. `-V --voices <dir>` lists such a voice with its engine's
+version (`Felix (ScanSoft 4.0.0.6)`). A module that imports a C library function with no
+stand-in here is refused, and the message names it.
 
 ## You (may) need the voice data
 
@@ -72,7 +78,8 @@ it:
 They come from a RealSpeak Solo v4 install (`components/voicefont`, `components/data`,
 `components/g2p`, `components/pp`); `python3 tools/voice_folder.py --voice isabel --from <install>/speech --to <folder>`
 copies them out. A voice is looked for, by name, in:
-1. `--voices <dir>` (any number), each a voice's folder, a folder of them, or an install;
+1. `--voices <dir>` (any number), each holding voices' folders, installs, or both, up to 8
+   levels down (a whole `Program Files (x86)` works);
 2. `$SSRSNG_VOICES` (a path list);
 3. `voices` beside the program;
 4. your own voices folder: `~/.local/share/ss-rs-ng/voices` (Linux),
@@ -81,10 +88,12 @@ copies them out. A voice is looked for, by name, in:
 5. the vendor installs: `C:\Program Files (x86)\ScanSoft\RealSpeakSolov4\speech` (RealSpeak
    2006) and `C:\Program Files (x86)\NextUp-ScanSoft\speech` (ScanSoft 2004).
 
-`--voice` also takes a voice's folder itself, and `-V` lists what each place holds. A file is
-found by its name anywhere in the folder, and a voicefont DLL that is not the build this was
-translated from is passed over. `--speech <dir>` still runs everything from a whole install
-instead.
+`--voice` also takes a voice's folder itself, and `-V` lists what each place holds, and any
+install whose engine is a build nothing was translated from. Each install is taken on its own,
+with every voice its headers name; a loose voice's file is found by its name, the copy nearest
+its voicefont DLL first. A voicefont DLL that is not the build this was translated from runs
+from its install through the interpreter, or is passed over in a loose folder. `--speech
+<dir>` still runs everything from a whole install instead.
 
 ## Options
 
@@ -137,7 +146,7 @@ the engine touches crosses the network. Copy the binary to a local disk.
 ## Desktop app
 
 `gui/` is a Tauri 2 app over the same engine: a text box, the voice (built in, or an install
-picked with **Voice Files…**: a voice's folder, a folder of them, or an install; the places
+picked with **Voice Files…**: any folder holding voices' folders or installs; the places
 above are searched too), speed and volume, menus that insert the control sequences above,
 a Phonetic Builder, and Save to File (WAV 16/8-bit, A-law, µ-law, AU, raw). Each render runs in
 a child process, so its audio is the same bytes the CLI writes for that text and those settings.
@@ -220,8 +229,8 @@ Every step is gated against the step before; `PLAN.md` has the details.
 | `xtask opgate` | every instruction helper against the interpreter, on 50 million random states |
 | `tools\xlate_cover.py` | every instruction the engine executes is translated |
 | `xtask engcorpus` | the Rust engine against the real one on 45 sentences per engine, byte for byte, also as a 32-bit build |
-| `tools/voice_gate.py` | every voice against the real engine (`oracle/native`, under Wine), byte for byte: the English voices on 45 sentences, Isabel and Paulina on 25 Spanish ones (`oracle/corpus_es.txt`), Kyoko and Narae (interpreted) on 10 each |
-| `SSRSNG_INTERPRET=vf_isabel_full,g2p_spe,stdpp_spe` | loads translated modules as foreign anyway, so `voice_gate.py` holds the interpreter to the real engine: 185/185 lines for Isabel, Paulina, Daniel, Karen and Samantha, the synthesizer included |
+| `tools/voice_gate.py` | every voice against the real engine (`oracle/native`, under Wine), byte for byte: the English voices on 45 sentences, Isabel and Paulina on 25 Spanish ones (`oracle/corpus_es.txt`), Kyoko and Narae (interpreted) on 10 each, Felix on his own 2005 engine (all interpreted) on 12 French and 20 English; `--speech` any install, `--language` for a voice it does not list |
+| `SSRSNG_INTERPRET=vf_isabel_full,g2p_spe,stdpp_spe` | loads translated modules as foreign anyway, so `voice_gate.py` holds the interpreter to the real engine: 185/185 lines for Isabel, Paulina, Daniel, Karen and Samantha, the synthesizer included; all 29 RealSpeak modules at once, Daniel 20/20 |
 | `tools\cli_check.py` | the program itself, one-shot and `--serve`, from disk and built in |
 | `gui/tools/check_phonemes.py` | each of the builder's 40 phones, in an example word, renders the same bytes as the word itself, in both engines |
 

@@ -522,21 +522,44 @@ impl Engine {
         build_data_vars(&mut g, &mut m);
 
         let api = format!("{VIRTUAL_ROOT}\\components\\common\\rssoloapi.dll");
-        g.mod_load(&mut c, &mut m, &api).ok_or("cannot load rssoloapi.dll")?;
         let k = pack.modules.iter().position(|x| x.name == "rssoloapi").ok_or("the pack has no rssoloapi")?;
-        let exports = pack.modules[k].exports;
-        let export = |n: &str| exports.iter().find(|e| e.0 == n).map(|e| e.1).ok_or(format!("no export {n}"));
+        // An engine of a build nothing was translated from runs wholly in the
+        // interpreter: none of its modules can be linked to translated code.
+        let api_sum = g.vfs.read_range(&api, 0, None).map(|f| sha256::hex(&f));
+        if api_sum.as_deref() != Some(pack.modules[k].sha256) {
+            g.interpret = pack.modules.iter().map(|x| x.name.to_string()).collect();
+        }
+        let h = g.mod_load(&mut c, &mut m, &api).ok_or("cannot load rssoloapi.dll")?;
+        let names = [
+            "ssft_ttsInitialize",
+            "ssft_ttsOpen",
+            "ssft_ttsSetParamList",
+            "ssft_ttsSetOutDevice",
+            "ssft_ttsSetText",
+            "ssft_ttsProcess",
+        ];
+        let mut ex = [0u32; 6];
+        for (slot, n) in ex.iter_mut().zip(names) {
+            *slot = g.export_of(h, Some(n), 0).ok_or(format!("rssoloapi.dll has no export {n}"))?;
+        }
+        let [init, open, set_params, set_out, set_text, process] = ex;
 
         let hcls = g.heap.alloc(&mut m, 8, true);
         let hinst = g.heap.alloc(&mut m, 8, true);
         let sp = g.gstrdup(&mut m, VIRTUAL_ROOT.as_bytes());
-        let r = g.call_nested_args(&mut c, &mut m, export("ssft_ttsInitialize")?, &[sp, hcls]);
+        let mut r = g.call_nested_args(&mut c, &mut m, init, &[sp, hcls]);
+        if r != 0 {
+            // The 2005 NextUp build looks for `<path>\speech` itself.
+            let parent = &VIRTUAL_ROOT[..VIRTUAL_ROOT.rfind('\\').unwrap_or(0)];
+            let pp = g.gstrdup(&mut m, parent.as_bytes());
+            r = g.call_nested_args(&mut c, &mut m, init, &[pp, hcls]);
+        }
         if r != 0 {
             return Err(format!("ssft_ttsInitialize -> {r:08x}"));
         }
         let prod = g.gstrdup(&mut m, req.product.as_bytes());
         let (c0, c1) = (m.r32(hcls), m.r32(hcls + 4));
-        let r = g.call_nested_args(&mut c, &mut m, export("ssft_ttsOpen")?, &[c0, c1, prod, hinst, 0]);
+        let r = g.call_nested_args(&mut c, &mut m, open, &[c0, c1, prod, hinst, 0]);
         if r != 0 {
             return Err(format!("ssft_ttsOpen -> {r:08x}"));
         }
@@ -559,7 +582,7 @@ impl Engine {
             m.w16(params + np * 0x84 + 4, val);
             np += 1;
         }
-        let r = g.call_nested_args(&mut c, &mut m, export("ssft_ttsSetParamList")?, &[h0, h1, params, np]);
+        let r = g.call_nested_args(&mut c, &mut m, set_params, &[h0, h1, params, np]);
         if r != 0 {
             return Err(format!("ssft_ttsSetParamList -> {r:08x}"));
         }
@@ -568,7 +591,7 @@ impl Engine {
         let dev = g.heap.alloc(&mut m, 8, true);
         m.w32(dev, 0);
         m.w32(dev + 4, THUNK_BASE + 16 * pack.imports.len() as u32);
-        let r = g.call_nested_args(&mut c, &mut m, export("ssft_ttsSetOutDevice")?, &[h0, h1, dev]);
+        let r = g.call_nested_args(&mut c, &mut m, set_out, &[h0, h1, dev]);
         if r != 0 {
             return Err(format!("ssft_ttsSetOutDevice -> {r:08x}"));
         }
@@ -578,8 +601,8 @@ impl Engine {
             k => k * 1000,
         };
         Ok(Engine {
-            set_text: export("ssft_ttsSetText")?,
-            process: export("ssft_ttsProcess")?,
+            set_text,
+            process,
             m,
             c,
             g,
