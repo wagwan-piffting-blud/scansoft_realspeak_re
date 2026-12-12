@@ -137,8 +137,13 @@ function Build-Windows([string]$triple, [string]$arch) {
             $chars = ("Testing one two three." | & $exe --render realspeak Tom 100 50 | Measure-Object -Character).Characters
             if ($LASTEXITCODE -ne 0 -or $chars -lt 1000) { throw "${n}: the built app does not render" }
         }
-        $doc = (& $exe --ttsvoice voices) -join "`n" | ConvertFrom-Json
-        if ($LASTEXITCODE -ne 0 -or $doc.engine -ne "ss-rs-ng") { throw "${n}: the built app does not answer --ttsvoice" }
+        # Start-Process, not &: outside a pipeline PowerShell closes a GUI
+        # program's output pipe ("The pipe is being closed", os error 232)
+        $json = Join-Path ([System.IO.Path]::GetTempPath()) "ss-rs-ng-gui-voices.json"
+        $p = Start-Process $exe -ArgumentList "--ttsvoice", "voices" -NoNewWindow -Wait -PassThru -RedirectStandardOutput $json
+        $doc = Get-Content $json -Raw | ConvertFrom-Json
+        Remove-Item $json
+        if ($p.ExitCode -ne 0 -or $doc.engine -ne "ss-rs-ng") { throw "${n}: the built app does not answer --ttsvoice" }
     } finally {
         Pop-Location
     }
