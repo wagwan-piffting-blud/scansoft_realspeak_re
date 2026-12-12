@@ -108,7 +108,8 @@ anywhere.
 | `--version scansoft\|realspeak` | which engine, if not detected |
 | `--voice <name\|dir>` | one of the voices above, default Tom, or a voice's folder |
 | `--voices <dir>` | where else to look for a voice that is not built in; any number |
-| `--volume <0-100>` | default: what the installed SAPI voice uses (RealSpeak 100, ScanSoft 60), so output matches it |
+| `--volume <0-100>` | SAPI's volume, default 100. The engine gets 77/128 of it as `\vol=` (100 → 60), as the patched NextUp SAPI DLL sends it, so no voice clips (below) |
+| `--engine-volume <0-100>` | the engine's own `\vol=` instead, unscaled. 100 is what the stock RealSpeak SAPI voice sends |
 | `--speed <1-100>` | speaking rate, the engine's `\rate=`: 50 is the voice as recorded, 100 about 2.5× as fast, 1 about half speed |
 | `--raw` | headerless 16-bit mono PCM |
 | `--serve` | keep the engine warm. One request per input line, `<out path><TAB><text>`; one `ok …` or `error …` line per reply |
@@ -122,7 +123,7 @@ Windows-1252. The engine's own control sequences pass through, for example `ESC 
 |---|---|
 | `⎋\rate=70\` | speaking rate from here on, 1–100, 50 normal |
 | `⎋\rate_wpm=200\` | the same as words per minute, 1–1000 |
-| `⎋\vol=60\` | volume from here on, 0–100 |
+| `⎋\vol=60\` | volume from here on, on the engine's own scale (not scaled like `--volume`): 60 is the default |
 | `⎋\pause=500\` | a pause, in ms |
 | `⎋\p\` | a paragraph break |
 | `⎋\tn=spell\` … `⎋\tn=normal\` | spell out what is between |
@@ -130,6 +131,29 @@ Windows-1252. The engine's own control sequences pass through, for example `ESC 
 
 `\pitch=`, `\chr=` and `\s=` are accepted and dropped: these voices render the same bytes
 with or without them.
+
+### Volume
+
+The engine's `\vol=` is not linear: each step of 20 near the top is about 6 dB. At its 100,
+which the stock RealSpeak SAPI voice sends, most voices clip on most lines. NextUp's SAPI DLL
+was patched locally (`rs_sapi5_solo_nextup.dll`, a `.vgain` section) to send
+`volume × 77 / 128` instead, and `--volume` does the same. Over `oracle/corpus_en.txt` and
+`corpus_wide.txt` (45 lines; Isabel and Paulina `corpus_es.txt`, 25):
+
+| voice | lines clipping at engine 100 | samples at full scale | at engine 60 (`--volume 100`) |
+|---|---|---|---|
+| RealSpeak Tom | 45/45 | 14,008 | 0 |
+| Samantha | 45/45 | 122,682 | 0 |
+| Jill | 43/45 | 5,448 | 0 |
+| Daniel | 45/45 | 19,877 | 0 |
+| Emily | 45/45 | 173,075 | 0 |
+| Karen | 27/45 | 386 | 0 |
+| Lee | 43/45 | 4,363 | 0 |
+| Isabel | 25/25 | 1,943 | 0 |
+| Paulina | 13/25 | 151 | 0 |
+| ScanSoft Tom | 45/45 | 150,194 | 0 |
+
+The one `corpus_wide.txt` line that asks for `⎋\vol=100\` itself still clips.
 
 ## Speed
 
@@ -147,7 +171,8 @@ the engine touches crosses the network. Copy the binary to a local disk.
 
 `gui/` is a Tauri 2 app over the same engine: a text box, the voice (built in, or an install
 picked with **Voice Files…**: any folder holding voices' folders or installs; the places
-above are searched too), speed and volume, menus that insert the control sequences above,
+above are searched too), speed and volume (SAPI's scale, as `--volume`; the Volume menu inserts
+the engine's matching `\vol=`), menus that insert the control sequences above,
 a Phonetic Builder, and Save to File (WAV 16/8-bit, A-law, µ-law, AU, raw). Each render runs in
 a child process, so its audio is the same bytes the CLI writes for that text and those settings.
 
@@ -159,9 +184,137 @@ pwsh -File build_targets.ps1 -Flavor voiceless        # no Tom inside: ss-rs-ng-
 python3 tools/check_phonemes.py ../target/release/ss-rs-ng   # the builder's phones against the engine
 ```
 
-The installers are an NSIS `.exe` and `.msi` (Windows x64, built on Windows only), a `.deb`
+The installers are an NSIS `.exe` and `.msi`, with the app's own `.exe` beside them as
+`*-portable.exe` (Windows x64 and x86, built on Windows only), a `.deb`
 and an `.AppImage` (Linux amd64 and arm64, glibc 2.35+), and a signed, notarized `.dmg`
 (macOS universal, 11+).
+
+## System voices
+
+The CLI and the app both answer `--ttsvoice` (ttsbuild's `ttsvoice/PROTOCOL.md`), which is how
+the SAPI 5, macOS and speech-dispatcher front ends speak with ss-rs-ng:
+
+```text
+ss-rs-ng --ttsvoice voices [--voices <dir>]...
+echo "Hello there." | ss-rs-ng --ttsvoice speak --voice realspeak-tom --wav > hello.wav
+ss-rs-ng --ttsvoice serve [--voices <dir>]...
+```
+
+- **Voices:** those built in first (`realspeak-tom`, `scansoft-tom`), then every voice in the
+  `--voices` folders, `$SSRSNG_VOICES`, `voices` beside the program, the user's voices folder
+  and the vendor installs (`realspeak-isabel`, `scansoft-kyoko`). A voice of an engine build
+  nothing was translated from keeps its version (`scansoft-4.0.0.6-felix`). One already
+  listed, built in or from an earlier folder, is not listed again. Language, gender and age
+  are the install headers'.
+- **Audio:** 22,050 Hz; at rate 0 and volume 100, the bytes the CLI writes by default.
+- **Rate** (−10 to 10) is the engine's `\rate=`, as near the protocol's speed as it goes:
+  0.51× to 2.51× of normal, where the protocol asks ⅓× to 3×.
+- **Volume** (0–100) scales the samples, with `\vol=` at its default 60 (`--volume 100`):
+  `\vol=` is not linear.
+- **Pitch** is ignored; the engine drops `\pitch=`.
+- **Control sequences** in the text (ESC, `⎋`, `␛`) work as on the command line. Under
+  `serve` they last only for their own request: the next one gets a fresh engine.
+
+On macOS 13+, the release app's speech extension offers every voice the app lists as a system
+voice, those in `~/Library/Application Support/ss-rs-ng/voices` included. The Windows
+installers (per machine) register every voice the app lists at install time as a SAPI 5
+voice: the x64 one for 64- and 32-bit programs, the x86 one for 32-bit programs. The `.deb`
+registers them with speech-dispatcher for every user. On Windows and Linux, voices added later
+are listed once you register again, as admin; on Linux, `--user` does it for yourself alone
+and also picks up your own voices folder:
+
+```text
+regsvr32 "C:\Program Files\ss-rs-ng\sapi\ttsvoice-sapi-x64.dll"
+C:\Windows\SysWOW64\regsvr32 "C:\Program Files\ss-rs-ng\sapi\ttsvoice-sapi-x86.dll"
+sudo python3 /usr/lib/ss-rs-ng/ttsvoice-speechd.py install --system /usr/bin/ss-rs-ng-gui
+python3 /usr/lib/ss-rs-ng/ttsvoice-speechd.py install --user /usr/bin/ss-rs-ng-gui
+```
+
+## Tracing unit selection
+
+`ss-rs-ng-trace` (`crates/ss-rs-ng-trace`) shows which unit each half-phone got and why:
+- **Per slot:** every candidate, its target cost and the sub-costs that make it up, its best
+  path cost, and the join from its predecessor.
+- **The path:** the one the search settled on.
+
+It runs the voicefont, where unit selection lives, in the interpreter, hooked at the search
+(`ssrs_re/notes/unit_trace.md`). The audio is byte-identical to an untraced run. It is not part
+of the release builds.
+
+It prints JSON (the same objects the MCP tools return); `--table` lines it up for reading:
+
+```text
+cargo build --release -p ss-rs-ng-trace
+target/release/ss-rs-ng-trace "Hello world."                  # one row per half-phone, JSON
+target/release/ss-rs-ng-trace --show <id> --slot 5            # one slot's candidates in full
+target/release/ss-rs-ng-trace --version scansoft "Hello world." -o hello.wav
+target/release/ss-rs-ng-trace --table "Hello world."
+```
+
+```text
+trace 7f8f5dc6: RealSpeak 2006 Tom (RealSpeak 2006), 1 phrase(s), 64 slots, 2.57 s
+   k ph slot   phone ipa     unit        pos   len    target      join      f0   rank  cont
+  21  0   22     f l f     160934   11614200   395     89624    514000       0   1/33
+  22  0   23     f r f     167521   92880236   600    207432    274000       0  16/32
+  23  0   24     A l ɑ     119198   92880836   635    226785     40000   40000   5/18  =
+  24  0   25     A r ɑ     122107   28295379   524    130252    600000       0   5/24
+```
+
+How to read it:
+- **phone:** the L&H+ symbol the engine's phonetic input (`⎋/+…⎋/+`) takes for it, then the
+  half (`l` or `r`). JSON also has `ipa`, and `code`, the engine's own byte.
+- **pos / len:** where the unit is in the voice data.
+- **rank:** where its target cost ranks among the slot's candidates.
+- **`=`:** the join continues the same recording.
+- **f0:** the part of `join` that is RealSpeak's F0 term: on a vowel's left half, a penalty
+  on the pitch step from the unit before. It is the only term RealSpeak adds to a contiguous
+  join, so a `=` row's join is its f0. ScanSoft has no such term (`-`).
+- **penalty:** the part of `join` that is one of ScanSoft's 50,000 penalties: leaving a right
+  half the engine marks (on any join), or between non-contiguous units the predecessor's flags
+  mark. It is the only cost ScanSoft adds to a contiguous join, so a `=` row's join is its
+  penalty. RealSpeak has none (`-`).
+- **Costs:** the engine's integers, where 1.0 = 100,000.
+
+Traces are kept as JSON in `~/.cache/ss-rs-ng-trace` (`$SSRSNG_TRACE_CACHE`).
+
+The same tools are an MCP server, as Speechify's `spfy_mcp.py` is:
+
+```text
+claude mcp add ss-rs-ng-trace -- /home/wags/Documents/ssrs_re/ss-rs-ng/target/release/ss-rs-ng-trace --mcp
+```
+
+Its tools:
+
+| tool | what it does |
+|---|---|
+| `trace` | trace a text |
+| `trace_rows` | page a stored trace |
+| `trace_slot` | one slot's candidates and sub-costs |
+| `trace_diff` | where two runs part: two ids, or one text with two option sets |
+| `trace_list` | the stored traces |
+| `voices` | the voices ss-rs-ng can find |
+
+Only voicefont builds with known hooks can be traced: RealSpeak 2006 Tom and ScanSoft 2004
+Tom. Every voicefont is its own build, so any other voice gets an error naming its sha256.
+
+### Phone names
+
+Both Toms' voicefonts list the same 46 phone bytes, with rows of class letters beside them
+(vowel or consonant, manner, voicing; `notes/unit_trace.md`). Each byte was named by tracing
+the L&H+ symbol's phonetic input, or words that produce it:
+
+| byte | L&H+ | IPA | | byte | L&H+ | IPA | | byte | L&H+ | IPA |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `C` | `t&S` | tʃ | | `R` | `r6` | ɾ (butter) | | `a` | `A` | ɑ (hot) |
+| `G` | `d&Z` | dʒ | | `L` | `l=` | l̩ (little) | | `A` | `O` | ɔ (law) |
+| `N` | `nK` | ŋ | | `0xa4` | `n=` | n̩ (button) | | `0x91` | `@` | æ |
+| `r` | `R+` | ɹ | | `0x8b` | `i0` | ɨ (roses, the) | | `e` | `E0R+` | ɝ |
+| `J` | `e&I` | eɪ | | `Y` | `a&I` | aɪ | | `y` | `O&I` | ɔɪ |
+| `O` | `o&U` | oʊ | | `@` | `a&U` | aʊ | | `#` | `#` | silence |
+
+Every other byte is its own L&H+ symbol (`D` ð, `T` θ, `^` ʌ, `$` ə, …). Syllabic n and l have no
+phonetic-input symbol, so they are named in X-SAMPA. `q` is in the inventory but never came out
+of the US English front end, so it has no IPA.
 
 ## Building
 

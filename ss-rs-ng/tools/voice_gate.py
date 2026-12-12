@@ -28,7 +28,8 @@ from tqdm import tqdm
 NG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(NG)
 INSTALL = {"realspeak": "RealSpeak", "scansoft": "ScanSoft"}
-VOLUME = {"realspeak": 100, "scansoft": 60}
+# The CLI's default, SAPI's 100, is the engine's 60 (ss_rs_ng::engine_volume).
+VOLUME = {"realspeak": 60, "scansoft": 60}
 # The language each voice's header names, as ss-rs-ng's VOICES has it.
 LANGUAGE = {
     "tom": "American English", "samantha": "American English", "jill": "American English",

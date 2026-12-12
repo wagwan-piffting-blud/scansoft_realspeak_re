@@ -535,6 +535,8 @@ struct Entry {
     next: u32,
     succ: u32,
     taken: u32,
+    /// A function a probe watches starts here.
+    probe: bool,
 }
 
 /// Decoded forms by address, for the foreign modules' code.
@@ -542,6 +544,7 @@ struct Entry {
 pub struct Cache {
     map: std::collections::HashMap<u32, u32, std::hash::BuildHasherDefault<PcHash>>,
     ents: Vec<Entry>,
+    probes: std::collections::HashSet<u32, std::hash::BuildHasherDefault<PcHash>>,
 }
 
 impl Cache {
@@ -551,9 +554,20 @@ impl Cache {
         }
         let (f, next) = decode_fast(m, pc);
         let i = self.ents.len() as u32;
-        self.ents.push(Entry { f, va: pc, next, succ: NONE, taken: NONE });
+        let probe = self.probes.contains(&pc);
+        self.ents.push(Entry { f, va: pc, next, succ: NONE, taken: NONE, probe });
         self.map.insert(pc, i);
         i
+    }
+
+    /// Watch calls to these addresses (`Probe`).
+    pub fn watch(&mut self, pcs: &[u32]) {
+        for &pc in pcs {
+            self.probes.insert(pc);
+            if let Some(&i) = self.map.get(&pc) {
+                self.ents[i as usize].probe = true;
+            }
+        }
     }
 
     #[inline(always)]
@@ -1243,6 +1257,36 @@ fn step_0f(c: &mut Cpu, m: &mut Mem, mut d: D, o: u8) -> Flow {
     Flow::Next(d.p)
 }
 
+/// A watched function's first instruction is about to run: its return
+/// address and arguments are on the stack.
+fn probe_enter(g: &mut Guest, c: &Cpu, m: &Mem, va: u32) {
+    let Some(mut p) = g.probe.take() else { return };
+    let esp = c.r[ESP];
+    let mut args = [0u32; 8];
+    for (k, a) in args.iter_mut().enumerate() {
+        *a = m.r32(esp.wrapping_add(4 + 4 * k as u32));
+    }
+    if p.enter(va, &args, m) {
+        g.watches.push(crate::Watch { va, ret: m.r32(esp), esp: esp.wrapping_add(4), args });
+    }
+    g.probe = Some(p);
+}
+
+/// After a `ret`: if it ends the innermost watched call, tell the probe.
+fn probe_exit(g: &mut Guest, c: &mut Cpu, m: &mut Mem) {
+    let Some(w) = g.watches.last() else { return };
+    if c.ret_to != w.ret || c.r[ESP] < w.esp {
+        return;
+    }
+    let w = g.watches.pop().unwrap();
+    let Some(mut p) = g.probe.take() else { return };
+    let save = c.clone();
+    let eax = c.r[xrt::EAX];
+    p.exit(w.va, &w.args, eax, g, c, m);
+    *c = save;
+    g.probe = Some(p);
+}
+
 /// Run the foreign code at `entry`, entered as a call: its return address is
 /// on the stack already. Returns when that frame returns, with `ret_to` set
 /// as a translated `ret` sets it.
@@ -1252,6 +1296,9 @@ pub fn run(g: &mut Guest, c: &mut Cpu, m: &mut Mem, entry: u32) {
     let mut i = g.icache.at(m, entry);
     loop {
         let e = g.icache.ents[i as usize];
+        if e.probe {
+            probe_enter(g, c, m, e.va);
+        }
         match exec_fast(c, m, e.f, e.va, e.next) {
             Flow::Next(n) => i = g.icache.follow_succ(m, i, n),
             Flow::Jump(t) => {
@@ -1290,6 +1337,9 @@ pub fn run(g: &mut Guest, c: &mut Cpu, m: &mut Mem, entry: u32) {
             }
             Flow::Ret(n) => {
                 c.ret(m, n);
+                if !g.watches.is_empty() {
+                    probe_exit(g, c, m);
+                }
                 if c.r[ESP] > top {
                     return;
                 }

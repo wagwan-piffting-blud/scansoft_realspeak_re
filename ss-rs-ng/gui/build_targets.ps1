@@ -17,14 +17,17 @@
 # own webview (WebView2, webkitgtk, WKWebView). So each target builds where
 # that webview lives:
 #
-#   windows-amd64    a Windows host, cargo tauri build     NSIS setup .exe + .msi
+#   windows-amd64    a Windows host, cargo tauri build     NSIS setup .exe + .msi + portable .exe
+#   windows-x86      a Windows host, the same, i686        NSIS setup .exe + .msi + portable .exe
 #   linux-amd64      this host's Docker, linux/Dockerfile  .deb + .AppImage
 #   linux-arm64      the Pi 5's Docker over ssh://         .deb + .AppImage
 #   macos-universal  the Mac over ssh, build_macos.sh      signed, notarized .dmg
 #
-# windows-amd64 is skipped anywhere but Windows (WiX, for the .msi, runs only
-# there); CI builds it on a Windows runner (ttsbuild's engine.yml), as it
-# builds each of the others on a runner of its own.
+# The Windows targets are skipped anywhere but Windows (WiX, for the .msi,
+# runs only there); CI builds them on a Windows runner (ttsbuild's
+# engine.yml), as it builds each of the others on a runner of its own. The
+# portable .exe is the app itself, which needs nothing beside it but the
+# WebView2 runtime Windows 10 and 11 carry.
 #
 # The Linux builds send ss-rs-ng as context (minus its build output, notes and
 # oracle; speech/ included) and bring the bundles back with --output, so
@@ -56,6 +59,7 @@ $flavors = if ($Flavor -eq "both") { @("full", "voiceless") } else { @($Flavor) 
 
 $targets = @(
     @{ n = "windows-amd64";   note = "Windows 10/11 x64 (WebView2)" },
+    @{ n = "windows-x86";     note = "Windows 10/11 32-bit (WebView2)" },
     @{ n = "linux-amd64";     note = "64-bit Linux PC, glibc 2.35+" },
     @{ n = "linux-arm64";     note = "Raspberry Pi 4/5, 64-bit OS, glibc 2.35+" },
     @{ n = "macos-universal"; note = "Apple silicon + Intel, macOS 11+" }
@@ -91,7 +95,61 @@ function Build-Linux($arch, $dockerHost) {
     & docker @argv
     if ($LASTEXITCODE -ne 0) { throw "docker build for linux/$arch ($script:fl) failed" }
     Collect (Get-ChildItem $tmp -File)
-    Remove-Item $tmp -Recurse -Force
+    # with -NoDist the bundles stay where Collect lists them
+    if (-not $NoDist) { Remove-Item $tmp -Recurse -Force }
+}
+
+# $triple is empty for the host's own (x64); $arch is Tauri's name for it in
+# the installers' names, which the portable .exe follows.
+function Build-Windows([string]$triple, [string]$arch) {
+    $n = $script:cur
+    if (-not $IsWindows) {
+        if ($Only) { throw "$n builds only on Windows; CI's Windows runner builds it" }
+        Write-Host "  skipped: builds only on Windows; CI's Windows runner builds it" -ForegroundColor Yellow
+        return
+    }
+    $out = if ($triple) { Join-Path $gui "target/$triple/release" } else { Join-Path $gui "target/release" }
+    $bundle = Join-Path $out "bundle"
+    # stale installers of the other flavor must not be collected
+    if (Test-Path $bundle) { Remove-Item $bundle -Recurse -Force }
+    $env:SSRSNG_BAKE = if ($script:fl -eq "full") { "rs,ss" } else { "none" }
+    $argv = @("tauri", "build", "--bundles", "nsis,msi")
+    if ($triple) {
+        if ((& rustup target list --installed) -notcontains $triple) {
+            & rustup target add $triple
+            if ($LASTEXITCODE -ne 0) { throw "rustup target add $triple failed" }
+        }
+        $argv += @("--target", $triple)
+    }
+    $exe = Join-Path $out "ss-rs-ng-gui.exe"
+    # SAPI 5 voices: the engine DLLs and their .ini, which
+    # tauri.windows.conf.json ships in <install dir>\sapi\ and its installer
+    # hooks register. An x64 install serves 32-bit programs too.
+    $sapiArch = if ($arch -eq "x64") { @("x64", "x86") } else { @("x86") }
+    & (Join-Path $root "ttsbuild/ttsvoice/sapi/build.ps1") -Out (Join-Path $gui "target/ttsvoice-sapi") `
+        -Helper "ss-rs-ng-gui.exe" -Arch $sapiArch -TargetDir (Join-Path $gui "target/ttsvoice-sapi-build")
+    Push-Location $gui
+    try {
+        & cargo @argv
+        if ($LASTEXITCODE -ne 0) { throw "$n ($($script:fl)) failed" }
+        # the renderer is the same executable started with --render
+        if ($script:fl -eq "full") {
+            $chars = ("Testing one two three." | & $exe --render realspeak Tom 100 50 | Measure-Object -Character).Characters
+            if ($LASTEXITCODE -ne 0 -or $chars -lt 1000) { throw "${n}: the built app does not render" }
+        }
+        $doc = (& $exe --ttsvoice voices) -join "`n" | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0 -or $doc.engine -ne "ss-rs-ng") { throw "${n}: the built app does not answer --ttsvoice" }
+    } finally {
+        Pop-Location
+    }
+    $version = (Get-Content (Join-Path $gui "tauri.conf.json") -Raw | ConvertFrom-Json).version
+    $portable = Join-Path $bundle "portable/ss-rs-ng_$($version)_$arch-portable.exe"
+    New-Item -ItemType Directory -Force -Path (Split-Path $portable -Parent) | Out-Null
+    Copy-Item $exe $portable -Force
+    $files = @(Get-ChildItem (Join-Path $bundle "nsis") -Filter "*.exe") +
+             @(Get-ChildItem (Join-Path $bundle "msi") -Filter "*.msi") +
+             @(Get-Item $portable)
+    Collect $files
 }
 
 $built = @()
@@ -105,31 +163,10 @@ foreach ($x in $targets) {
 
         switch ($x.n) {
             "windows-amd64" {
-                if (-not $IsWindows) {
-                    if ($Only) { throw "windows-amd64 builds only on Windows; CI's Windows runner builds it" }
-                    Write-Host "  skipped: builds only on Windows; CI's Windows runner builds it" -ForegroundColor Yellow
-                    continue
-                }
-                $bundle = Join-Path $gui "target/release/bundle"
-                # stale installers of the other flavor must not be collected
-                if (Test-Path $bundle) { Remove-Item $bundle -Recurse -Force }
-                $env:SSRSNG_BAKE = if ($fl -eq "full") { "rs,ss" } else { "none" }
-                Push-Location $gui
-                try {
-                    & cargo tauri build --bundles nsis,msi
-                    if ($LASTEXITCODE -ne 0) { throw "windows-amd64 ($fl) failed" }
-                    # the renderer is the same executable started with --render
-                    if ($fl -eq "full") {
-                        $exe = Join-Path $gui "target/release/ss-rs-ng-gui.exe"
-                        $n = ("Testing one two three." | & $exe --render realspeak Tom 100 50 | Measure-Object -Character).Characters
-                        if ($LASTEXITCODE -ne 0 -or $n -lt 1000) { throw "windows-amd64: the built app does not render" }
-                    }
-                } finally {
-                    Pop-Location
-                }
-                $files = @(Get-ChildItem (Join-Path $bundle "nsis") -Filter "*.exe") +
-                         @(Get-ChildItem (Join-Path $bundle "msi") -Filter "*.msi")
-                Collect $files
+                Build-Windows "" "x64"
+            }
+            "windows-x86" {
+                Build-Windows "i686-pc-windows-msvc" "x86"
             }
             "linux-amd64" {
                 Build-Linux "amd64" ""

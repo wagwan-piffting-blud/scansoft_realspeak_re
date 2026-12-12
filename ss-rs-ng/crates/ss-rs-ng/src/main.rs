@@ -43,8 +43,12 @@ OPTIONS:
                               runs interpreted). Also looked in: $SSRSNG_VOICES,
                               `voices` beside this program, the user's voices
                               folder (-V shows it), the vendor installs
-        --volume <0-100>      Default: what the installed SAPI voice uses
-                              (realspeak 100, scansoft 60)
+        --volume <0-100>      SAPI's volume; the engine gets 77/128 of it, as
+                              the patched NextUp SAPI voice sends, so 100 is
+                              the engine's 60 and nothing clips       [100]
+        --engine-volume <0-100>
+                              The engine's own \\vol= instead, unscaled; its
+                              100 clips most voices on most lines
         --speed <1-100>       Speaking rate, the engine's \\rate=; 50 is normal,
                               100 about 2.5 times as fast
         --raw                 Headerless 16-bit mono PCM instead of a WAV
@@ -71,6 +75,7 @@ struct Args {
     voice: String,
     voices: Vec<PathBuf>,
     volume: Option<u32>,
+    engine_volume: Option<u32>,
     speed: Option<u32>,
     raw: bool,
     serve: bool,
@@ -80,6 +85,9 @@ struct Args {
 }
 
 fn main() -> ExitCode {
+    if let Some(code) = ss_rs_ng::ttsvoice::run_if_asked() {
+        return ExitCode::from(code);
+    }
     match ss_rs_ng::on_engine_stack(run).and_then(|r| r) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -99,6 +107,7 @@ fn parse(argv: &[String]) -> Result<Args, String> {
         voice: "Tom".into(),
         voices: Vec::new(),
         volume: None,
+        engine_volume: None,
         speed: None,
         raw: false,
         serve: false,
@@ -124,6 +133,9 @@ fn parse(argv: &[String]) -> Result<Args, String> {
             "--voices" => a.voices.push(PathBuf::from(home(next("--voices")?))),
             "-V" => a.list = true,
             "--volume" => a.volume = Some(num(next("--volume")?, "--volume")?.min(100)),
+            "--engine-volume" => {
+                a.engine_volume = Some(num(next("--engine-volume")?, "--engine-volume")?.min(100))
+            }
             "--speed" => a.speed = Some(num(next("--speed")?, "--speed")?),
             "--raw" => a.raw = true,
             "--serve" => a.serve = true,
@@ -152,6 +164,9 @@ fn parse(argv: &[String]) -> Result<Args, String> {
     }
     if let Some(p) = pos.next() {
         return Err(format!("`{p}`: too many arguments; quote the text if it has spaces (try --help)"));
+    }
+    if a.volume.is_some() && a.engine_volume.is_some() {
+        return Err("give --volume or --engine-volume, not both".into());
     }
     if let Some(o) = out {
         a.out = home(o);
@@ -254,7 +269,10 @@ fn run() -> Result<(), String> {
         }
     };
     let from = from.as_str();
-    let pre = ss_rs_ng::prefix(pack, a.volume, a.speed);
+    let vol = a
+        .engine_volume
+        .unwrap_or_else(|| ss_rs_ng::engine_volume(a.volume.unwrap_or(ss_rs_ng::DEFAULT_VOLUME)));
+    let pre = ss_rs_ng::prefix(vol, a.speed);
 
     if a.serve {
         return serve(pack, voice, be, from, &a, &pre);

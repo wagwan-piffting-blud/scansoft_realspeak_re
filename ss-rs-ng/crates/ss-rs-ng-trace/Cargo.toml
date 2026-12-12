@@ -1,0 +1,23 @@
+[package]
+name = "ss-rs-ng-trace"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Unit-selection tracer for ss-rs-ng: the units each half-phone could have had, their costs, and the path chosen; a CLI and an MCP server"
+
+[lib]
+name = "ss_rs_ng_trace"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ss-rs-ng-trace"
+path = "src/main.rs"
+
+[dependencies]
+ss-rs-ng = { path = "../ss-rs-ng" }
+ss-rs-ng-host.workspace = true
+ss-rs-ng-xrt.workspace = true
+serde = { version = "1", features = ["derive"] }
+# preserve_order: rows read in the order they are built (k, phrase, slot, …).
+serde_json = { version = "1", features = ["preserve_order"] }

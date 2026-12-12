@@ -34,12 +34,12 @@ def main():
     for pack, folder in PACKS.items():
         src = ["--version", pack] if a.builtin else ["--speech", os.path.join(ROOT, folder, "speech")]
         out = os.path.join(work, "%s_once.wav" % pack)
-        r = subprocess.run([a.exe, lines[0], "-o", out, "--volume", "100"] + src, capture_output=True, text=True)
+        r = subprocess.run([a.exe, lines[0], "-o", out, "--engine-volume", "100"] + src, capture_output=True, text=True)
         same = r.returncode == 0 and pcm(out) == pcm(os.path.join(a.ref, "%s_tom_00_native.wav" % pack))
         bad += not same
         print("%-9s one-shot line 0: %s  %s" % (pack, "OK" if same else "DIFF", r.stderr.strip()))
         req = "".join("%s\t%s\n" % (os.path.join(work, "%s_serve_%02d.wav" % (pack, k)), t) for k, t in enumerate(lines))
-        r = subprocess.run([a.exe, "--serve", "-q", "--volume", "100"] + src, input=req.encode(), capture_output=True)
+        r = subprocess.run([a.exe, "--serve", "-q", "--engine-volume", "100"] + src, input=req.encode(), capture_output=True)
         ok = 0
         for k in range(len(lines)):
             p = os.path.join(work, "%s_serve_%02d.wav" % (pack, k))

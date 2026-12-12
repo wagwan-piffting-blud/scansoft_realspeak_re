@@ -6,6 +6,7 @@ members = [
     "crates/ss-rs-ng-host",
     "crates/ss-rs-ng-voice",
     "crates/ss-rs-ng",
+    "crates/ss-rs-ng-trace",
     "xtask",
 ]
 

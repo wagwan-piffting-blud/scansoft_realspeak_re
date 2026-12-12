@@ -1,5 +1,5 @@
 # Builds all 8 targets of ss-rs-ng, and the ss-rs-ng GUI's installers
-# (Windows x64, Linux amd64 and arm64, macOS universal), on every push and
+# (Windows x64 and x86, Linux amd64 and arm64, macOS universal), on every push and
 # pull request; every push to main is also signed, notarized and released as
 # vYYYY.MM.DD. The steps are in wagwan-piffting-blud/ttsbuild, which ss-rs-ng/
 # carries as its ttsbuild submodule; that repo's engine.yml lists the secrets
@@ -40,4 +40,5 @@ jobs:
             parallel: true
             sccache: true
             gui_dir: ss-rs-ng/gui
+            gui_x86: true
         secrets: inherit

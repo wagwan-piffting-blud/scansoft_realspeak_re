@@ -94,7 +94,7 @@ function onSourceChange() {
     const s = current();
     if (s) {
         store("source", sourceKey(s));
-        setValue(VOLUME, stored(`volume.${s.pack}`, s.volume));
+        setValue(VOLUME, stored(`level.${s.pack}`, s.volume));
     }
     $("phonemesBtn").disabled = !phoneticOk();
     $("phonemesBtn").title = phoneticOk() ? "" : "The builder's phones are US English: Tom, Samantha and Jill";
@@ -128,10 +128,12 @@ $("addBtn").addEventListener("click", async () => {
 
 // ------------------------------------------------------------------ settings
 
-// The engine's own scales: \rate= 1 to 100 with 50 the voice as recorded,
-// \vol= 0 to 100.
+// Speed is the engine's \rate=, 1 to 100 with 50 the voice as recorded.
+// Volume is SAPI's 0 to 100; the engine gets 77/128 of it as \vol= (stored as
+// level.*: volume.* held the engine's own value).
 const SPEED = { key: "speed", min: 1, max: 100 };
 const VOLUME = { key: "volume", min: 0, max: 100 };
+const engineVolume = (v) => (Math.min(100, v) * 77) >> 7;
 
 const clamp = (v, s) => Math.min(s.max, Math.max(s.min, Math.round(v)));
 const slider = (key) => Number($(key).value);
@@ -143,7 +145,7 @@ function setValue(s, v) {
     if (s === SPEED) {
         store("speed", v);
     } else if (current()) {
-        store(`volume.${current().pack}`, v);
+        store(`level.${current().pack}`, v);
     }
     refreshTransport();
 }
@@ -501,8 +503,8 @@ function menuRows(title) {
                       () => slider("speed"));
     case "Volume":
         return levels("vol", [[20, "Quietest"], [40, "Quiet"], [60, "Medium"],
-                              [80, "Loud"], [100, "Loudest"]],
-                      () => slider("volume"));
+                              [80, "Loud"], [100, "Loudest"]].map(([v, l]) => [engineVolume(v), l]),
+                      () => engineVolume(slider("volume")));
     case "Pause":
         return [
             row(`Short (0.25 s)   ${ESC}\\pause=250\\`, () => insertAt(`${ESC}\\pause=250\\`)),

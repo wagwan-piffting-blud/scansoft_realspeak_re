@@ -7,6 +7,8 @@ use ss_rs_ng_xrt::Mem;
 pub struct Image {
     pub size: u32,
     pub entry_rva: u32,
+    /// The ImageBase the file was linked for.
+    pub pref: u32,
 }
 
 fn f16(b: &[u8], o: usize) -> u32 {
@@ -78,7 +80,7 @@ pub fn map(m: &mut Mem, file: &[u8], base: u32) -> Result<Image, String> {
         }
     }
     m.w32(base + lfanew as u32 + 52, base);
-    Ok(Image { size, entry_rva })
+    Ok(Image { size, entry_rva, pref })
 }
 
 /// A data directory of the image mapped at `base`: (VA, size), or None

@@ -50,7 +50,7 @@ struct Source {
     voice: String,
     label: String,
     path: Option<String>,
-    /// The pack's default volume, what its SAPI voice uses.
+    /// The default volume, on SAPI's scale (see `ss_rs_ng::engine_volume`).
     volume: u32,
     /// Whether the Phonetic Builder's phones are this voice's: they were
     /// checked against the US English front end only.
@@ -67,7 +67,7 @@ impl Source {
             voice: v.name.into(),
             label: format!("{} — {from}", ss_rs_ng::display_name(pack, v)),
             path,
-            volume: ss_rs_ng::default_volume(pack),
+            volume: ss_rs_ng::DEFAULT_VOLUME,
             phonetic: v.language == "American English",
             codepage: v.codepage,
         }
@@ -307,7 +307,8 @@ fn render_child(args: &[String]) -> i32 {
     }
     let done = ss_rs_ng::on_engine_stack(move || -> Result<Vec<u8>, String> {
         let f = backend_for(&pack, &voice, speech.as_deref())?;
-        let pre = ss_rs_ng::prefix(f.pack, Some(volume), (speed != ss_rs_ng::DEFAULT_SPEED).then_some(speed));
+        let vol = ss_rs_ng::engine_volume(volume);
+        let pre = ss_rs_ng::prefix(vol, (speed != ss_rs_ng::DEFAULT_SPEED).then_some(speed));
         let text = ss_rs_ng::encode(&raw, f.voice.codepage).trim_ascii().to_vec();
         let mut eng = ss_rs_ng::open(f.pack, f.backend, f.voice)?;
         eng.say(&[pre, text].concat())
@@ -339,10 +340,14 @@ mod tests {
         let ng = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let picked: Vec<String> = ["speech/rs", "speech/ss", "notes"].iter().map(|p| ng.join(p).display().to_string()).collect();
         let found = find_sources(&picked);
-        let disk: Vec<&Source> = found.list.iter().filter(|s| s.path.is_some()).collect();
+        // Only what came from the picked folders: the default places (the
+        // user's voices folder, the vendor installs) hold whatever this
+        // machine has.
+        let disk: Vec<&Source> =
+            found.list.iter().filter(|s| s.path.as_ref().is_some_and(|p| picked.contains(p))).collect();
         assert_eq!(disk.len(), 2, "{:?}", disk.iter().map(|s| &s.label).collect::<Vec<_>>());
         assert_eq!((disk[0].pack.as_str(), disk[0].volume), ("realspeak", 100));
-        assert_eq!((disk[1].pack.as_str(), disk[1].volume), ("scansoft", 60));
+        assert_eq!((disk[1].pack.as_str(), disk[1].volume), ("scansoft", 100));
         assert_eq!(found.rejected.len(), 1);
         assert!(found.rejected[0].contains("notes"));
     }
@@ -426,6 +431,9 @@ mod tests {
 }
 
 fn main() {
+    if let Some(code) = ss_rs_ng::ttsvoice::run_if_asked() {
+        std::process::exit(code.into());
+    }
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("--render") {
         std::process::exit(render_child(&args[2..]));

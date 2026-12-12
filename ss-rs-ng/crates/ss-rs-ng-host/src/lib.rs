@@ -97,6 +97,34 @@ pub struct Guest {
     /// Pack modules to load as foreign all the same ($SSRSNG_INTERPRET), so
     /// the interpreter can be held to the translation.
     interpret: Vec<String>,
+    /// A tracer's hooks on functions of foreign modules.
+    pub probe: Option<Box<dyn Probe>>,
+    /// Watched calls not yet returned, innermost last.
+    pub watches: Vec<Watch>,
+}
+
+/// Hooks on functions of foreign (interpreted) modules. A module the pack
+/// translated is foreign only when it is listed to be interpreted.
+pub trait Probe {
+    /// `stem` was just mapped at `base` (linked for `pref`), before its
+    /// DllMain: the addresses, as loaded, whose calls to watch.
+    fn loaded(&mut self, stem: &str, sha256: &str, base: u32, pref: u32) -> Vec<u32>;
+    /// A watched function is entered with these first eight stack arguments.
+    /// True watches its return too.
+    fn enter(&mut self, _va: u32, _args: &[u32; 8], _m: &Mem) -> bool {
+        true
+    }
+    /// It returned `eax`. Guest functions may be called through `g`; the
+    /// registers are put back after.
+    fn exit(&mut self, va: u32, args: &[u32; 8], eax: u32, g: &mut Guest, c: &mut Cpu, m: &mut Mem);
+}
+
+/// A watched call: where it returns to and the stack pointer after.
+pub struct Watch {
+    pub va: u32,
+    pub ret: u32,
+    pub esp: u32,
+    pub args: [u32; 8],
 }
 
 impl Host for Guest {
@@ -161,6 +189,8 @@ impl Guest {
                 .map(|s| s.trim().to_ascii_lowercase())
                 .filter(|s| !s.is_empty())
                 .collect(),
+            probe: None,
+            watches: Vec::new(),
         }
     }
 
@@ -342,6 +372,11 @@ impl Guest {
             }
         };
         self.foreign_next = (base + img.size + 0xffff) & !0xffff;
+        if let Some(mut p) = self.probe.take() {
+            let pcs = p.loaded(stem, &sha256::hex(&file), base, img.pref);
+            self.icache.watch(&pcs);
+            self.probe = Some(p);
+        }
         let (exports, ordinals) = pe::exports(m, base);
         self.foreign.push(Foreign { name: stem.to_string(), base, size: img.size, exports, ordinals });
         for imp in pe::imports(m, base) {
@@ -498,11 +533,25 @@ pub const ENGINE_STACK: usize = 512 << 20;
 
 impl Engine {
     pub fn open(pack: &'static Pack, backend: Backend, req: &Request) -> Result<Engine, String> {
+        Engine::open_with(pack, backend, req, &[], None)
+    }
+
+    /// `open`, with pack modules to interpret all the same and a probe on
+    /// functions of interpreted modules (a tracer's).
+    pub fn open_with(
+        pack: &'static Pack,
+        backend: Backend,
+        req: &Request,
+        interpret: &[String],
+        probe: Option<Box<dyn Probe>>,
+    ) -> Result<Engine, String> {
         let mut m = Mem::new();
         let mut c = Cpu::default();
         // win32_init
         let heap = Heap::init(&mut m);
         let mut g = Guest::new(pack, backend, heap);
+        g.interpret.extend(interpret.iter().map(|s| s.to_ascii_lowercase()));
+        g.probe = probe;
         m.zeroed(AUX_BASE, 0x1000);
         // mod_env_init
         m.zeroed(STACK_TOP - STACK_SIZE, STACK_SIZE);

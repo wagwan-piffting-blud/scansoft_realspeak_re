@@ -7,6 +7,8 @@ notes
 oracle
 tools
 ttsbuild
+# the .deb carries the speech-dispatcher front end (tauri.linux.conf.json)
+!ttsbuild/ttsvoice/speechd
 gui/target
 gui/dist
 gui/gen

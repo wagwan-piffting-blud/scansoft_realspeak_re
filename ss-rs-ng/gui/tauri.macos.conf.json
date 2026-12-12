@@ -1,0 +1,8 @@
+{
+    "bundle": {
+        "resources": {
+            "../speech/rs/": "speech/rs/",
+            "../speech/ss/": "speech/ss/"
+        }
+    }
+}

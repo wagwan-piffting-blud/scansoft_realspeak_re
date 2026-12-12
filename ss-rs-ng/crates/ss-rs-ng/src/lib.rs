@@ -9,6 +9,9 @@ pub use ss_rs_ng_eng::Pack;
 pub use ss_rs_ng_host::vfs::Backend;
 pub use ss_rs_ng_host::{wav, Engine, ENGINE_STACK};
 
+pub mod bundle;
+pub mod ttsvoice;
+
 /// The packs by their `--version` names, RealSpeak first.
 pub const PACKS: [&str; 2] = ["realspeak", "scansoft"];
 
@@ -244,6 +247,7 @@ pub struct Found {
 /// the vendor installs. Only folders that exist.
 pub fn voice_roots() -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
+    roots.extend(bundle::speech_dirs());
     if let Some(v) = std::env::var_os("SSRSNG_VOICES") {
         roots.extend(std::env::split_paths(&v));
     }
@@ -526,13 +530,14 @@ pub fn voice_engine(pack: &Pack, v: &Voice) -> &'static str {
     }
 }
 
-/// What the installed SAPI voice sends, so output matches it.
-pub fn default_volume(pack: &Pack) -> u32 {
-    if pack.name == "ss" {
-        60
-    } else {
-        100
-    }
+/// SAPI's volume, 0–100, which `--volume` and the GUI take.
+pub const DEFAULT_VOLUME: u32 = 100;
+
+/// The engine's `\vol=` for SAPI volume `v`: v × 77/128, as the patched
+/// NextUp SAPI DLL sends it, so 100 → 60. At the engine's own 100 most
+/// RealSpeak voices clip on nearly every line; at 60 none do.
+pub fn engine_volume(v: u32) -> u32 {
+    v.min(100) * 77 >> 7
 }
 
 /// The engine's own speaking rate: `ESC\rate=50\` renders the same bytes as
@@ -706,11 +711,10 @@ pub fn unencodable(text: &str, codepage: u16) -> Vec<char> {
     out
 }
 
-/// The control sequences sent ahead of the text: the volume always, the rate
-/// when one is asked for.
-pub fn prefix(pack: &Pack, volume: Option<u32>, speed: Option<u32>) -> Vec<u8> {
-    let vol = volume.unwrap_or(default_volume(pack)).min(100);
-    let mut p = format!("\x1b\\vol={vol}\\").into_bytes();
+/// The control sequences sent ahead of the text: the engine's volume `vol`
+/// (see [`engine_volume`]) always, the rate when one is asked for.
+pub fn prefix(vol: u32, speed: Option<u32>) -> Vec<u8> {
+    let mut p = format!("\x1b\\vol={}\\", vol.min(100)).into_bytes();
     if let Some(s) = speed {
         p.extend_from_slice(format!("\x1b\\rate={s}\\").as_bytes());
     }
@@ -720,6 +724,18 @@ pub fn prefix(pack: &Pack, volume: Option<u32>, speed: Option<u32>) -> Vec<u8> {
 /// Open the engine with `v`, as the CLI does. On a thread with
 /// [`ENGINE_STACK`].
 pub fn open(pack: &'static Pack, backend: Backend, v: &Voice) -> Result<Engine, String> {
+    open_with(pack, backend, v, &[], None)
+}
+
+/// `open`, with pack modules to interpret all the same and a probe on the
+/// interpreted modules' functions: the tracer's way in.
+pub fn open_with(
+    pack: &'static Pack,
+    backend: Backend,
+    v: &Voice,
+    interpret: &[String],
+    probe: Option<Box<dyn ss_rs_ng_host::Probe>>,
+) -> Result<Engine, String> {
     if !has_voice(&backend, v) {
         return Err(match &backend {
             Backend::Disk(d) => format!("{} has no {} ({} is not there)", d.display(), v.name, voicefont(v)),
@@ -728,7 +744,7 @@ pub fn open(pack: &'static Pack, backend: Backend, v: &Voice) -> Result<Engine, 
             }
         });
     }
-    Engine::open(
+    Engine::open_with(
         pack,
         backend,
         &Request {
@@ -739,6 +755,8 @@ pub fn open(pack: &'static Pack, backend: Backend, v: &Voice) -> Result<Engine, 
             khz: 22,
             extra: &[],
         },
+        interpret,
+        probe,
     )
 }
 
