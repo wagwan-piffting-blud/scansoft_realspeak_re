@@ -62,8 +62,13 @@ build=(--target universal-apple-darwin --bundles app)
 moves=(--move-resource speech/rs --move-resource speech/ss)
 if [ -n "${VOICELESS:-}" ]; then
     name=ss-rs-ng-voiceless
-    build+=(--config '{"bundle":{"resources":null}}')
+    # tauri.voiceless.json: updates from the voiceless installers
+    build+=(--config '{"bundle":{"resources":null}}' --config tauri.voiceless.json)
     moves=()
+fi
+# CI's release version, as installers need it (ttsbuild/calver/SPEC.md)
+if [ -n "${TTSBUILD_TAURI_CONFIG:-}" ]; then
+    build+=(--config "$TTSBUILD_TAURI_CONFIG")
 fi
 
 bundle="$CARGO_TARGET_DIR/universal-apple-darwin/release/bundle"

@@ -1,0 +1,9 @@
+{
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/wagwan-piffting-blud/scansoft_realspeak_re/releases/latest/download/latest-voiceless.json"
+      ]
+    }
+  }
+}

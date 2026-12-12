@@ -9,6 +9,13 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+// the release version, and updates through Tauri's updater with the button
+// and dialog gui_update adds to the page
+#[path = "../../ttsbuild/calver/calver.rs"]
+mod calver;
+#[path = "../../ttsbuild/calver/gui_update.rs"]
+mod gui_update;
+
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -240,7 +247,7 @@ impl App {
 #[tauri::command]
 fn info() -> Info {
     Info {
-        version: env!("CARGO_PKG_VERSION").into(),
+        version: calver::VERSION.into(),
         rate: RATE,
         default_speed: ss_rs_ng::DEFAULT_SPEED,
     }
@@ -431,6 +438,7 @@ mod tests {
 }
 
 fn main() {
+    ss_rs_ng::ttsvoice::set_version(calver::VERSION);
     if let Some(code) = ss_rs_ng::ttsvoice::run_if_asked() {
         std::process::exit(code.into());
     }
@@ -441,19 +449,29 @@ fn main() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             use tauri::Manager;
             app.manage(Arc::new(App {
                 last: Mutex::new(Notes::default()),
             }));
             tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
+                .initialization_script(gui_update::SCRIPT)
                 .title("ss-rs-ng")
                 .inner_size(800.0, 660.0)
                 .min_inner_size(600.0, 520.0)
                 .build()?;
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![info, sources, speak, save, notes])
+        .invoke_handler(tauri::generate_handler![
+            info,
+            sources,
+            speak,
+            save,
+            notes,
+            gui_update::update_info,
+            gui_update::update_check
+        ])
         .run(tauri::generate_context!())
         .expect("error while running ss-rs-ng");
 }

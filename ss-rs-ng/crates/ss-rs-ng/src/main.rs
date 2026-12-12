@@ -12,6 +12,10 @@
 
 #[path = "../../../ttsbuild/ttsvoice/cli.rs"]
 mod cli;
+#[path = "../../../ttsbuild/calver/calver.rs"]
+mod calver;
+#[path = "../../../ttsbuild/calver/update.rs"]
+mod update;
 
 use ss_rs_ng::{Backend, Pack};
 use std::io::{Read, Write};
@@ -40,7 +44,9 @@ OPTIONS:
                               `components`); not needed if the voice is built in
         --version <pack>      scansoft | realspeak. Otherwise the pack is told
                               from the engine DLLs in --speech, or is the one
-                              built in
+                              built in. Alone, `ss-rs-ng --version` prints the
+                              release; --check-update looks for a newer one and
+                              --update installs it in place of this binary
         --voice <name|dir>    RealSpeak: Tom, Samantha, Jill (US English),
                               Daniel, Emily (UK), Karen, Lee (Australian),
                               Isabel (Castilian Spanish), Paulina (Mexican
@@ -98,6 +104,11 @@ struct Args {
 }
 
 fn main() -> ExitCode {
+    // `--version` alone; `--version <pack>` is the engine's own
+    if let Some(code) = update::handle("ss-rs-ng") {
+        return ExitCode::from(code as u8);
+    }
+    ss_rs_ng::ttsvoice::set_version(calver::VERSION);
     if let Some(code) = ss_rs_ng::ttsvoice::run_if_asked() {
         return ExitCode::from(code);
     }
@@ -256,7 +267,7 @@ fn run() -> Result<(), String> {
         eprintln!("ss-rs-ng: --pitch does nothing: this engine has no pitch control");
     }
     if a.list {
-        println!("ss-rs-ng {}", env!("CARGO_PKG_VERSION"));
+        println!("ss-rs-ng {}", calver::VERSION);
         for name in ss_rs_ng::PACKS {
             let (pack, tree) = ss_rs_ng::pack_named(name)?;
             let be = ss_rs_ng::Backend::BuiltIn(tree);

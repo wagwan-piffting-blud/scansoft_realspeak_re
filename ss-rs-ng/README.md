@@ -194,6 +194,23 @@ The installers are an NSIS `.exe` and `.msi`, with the app's own `.exe` beside t
 and an `.AppImage` (Linux amd64 and arm64, glibc 2.35+), and a signed, notarized `.dmg`
 (macOS universal, 11+).
 
+## Updates
+
+`ss-rs-ng --version` prints the release this binary is. `ss-rs-ng --check-update`
+says whether a newer one is out, and `ss-rs-ng --update` downloads it, checks it
+against the release's `SHA256SUMS` and puts it in place of the running binary.
+It needs curl, which Windows 10 and later, macOS and Linux all have. Nothing
+checks on its own; a binary in a folder you cannot write to needs `--update`
+run with the rights to write there.
+
+The ss-rs-ng app has an **Updates…** button beside **Defaults**: it shows the version
+and checks on request, and the app looks once a day at launch unless its
+checkbox is off. An installed copy (the setup .exe, the .msi, the macOS app, an
+AppImage) asks, then downloads, verifies and installs the new release itself;
+a voiceless one stays voiceless. A .deb install or the portable .exe offers the
+release's page instead. How releases are numbered and checked:
+[ttsbuild's calver/SPEC.md](https://github.com/wagwan-piffting-blud/ttsbuild/blob/main/calver/SPEC.md).
+
 ## System voices
 
 The CLI and the app both answer `--ttsvoice` (ttsbuild's `ttsvoice/PROTOCOL.md`), which is how

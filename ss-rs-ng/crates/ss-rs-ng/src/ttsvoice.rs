@@ -54,6 +54,19 @@ pub struct SystemVoice {
     pub found: Found,
 }
 
+static VERSION: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// The release the executable is (ttsbuild/calver), reported by `voices`;
+/// set at start, as a library reading it at compile time would compile again
+/// on every release.
+pub fn set_version(v: &'static str) {
+    let _ = VERSION.set(v);
+}
+
+fn version() -> &'static str {
+    VERSION.get().copied().unwrap_or("dev")
+}
+
 /// When `argv[1]` is `--ttsvoice`, runs the command named after it and
 /// gives its exit code; otherwise None, with nothing read or written.
 pub fn run_if_asked() -> Option<u8> {
@@ -378,7 +391,7 @@ fn list(o: &Opts) -> u8 {
         "{{\n    \"protocol\": 1,\n    \"engine\": {},\n    \"product\": {},\n    \"version\": {},\n    \"vendor\": {},\n    \"voices\": [\n{}\n    ]\n}}\n",
         json(ENGINE),
         json(PRODUCT),
-        json(env!("CARGO_PKG_VERSION")),
+        json(version()),
         json(VENDOR),
         rows.join(",\n")
     );

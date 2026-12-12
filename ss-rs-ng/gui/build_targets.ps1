@@ -49,6 +49,8 @@ param(
 $ErrorActionPreference = "Stop"
 $gui = $PSScriptRoot
 $root = Split-Path $gui -Parent
+# the release version CI hands the build (ttsbuild/calver/SPEC.md)
+. (Join-Path $root "ttsbuild/calver/gui.ps1")
 $guiDist = Join-Path $gui "dist"
 if (-not $Dist) { $Dist = $guiDist }
 if (-not (Test-Path $Dist)) { New-Item -ItemType Directory -Path $Dist | Out-Null }
@@ -94,6 +96,7 @@ function Build-Linux($arch, $dockerHost) {
     if ($env:ACTIONS_RUNTIME_TOKEN -and $env:ACTIONS_RESULTS_URL) {
         $argv += @("--secret", "id=gha_token,env=ACTIONS_RUNTIME_TOKEN", "--secret", "id=gha_url,env=ACTIONS_RESULTS_URL")
     }
+    $argv += Get-DockerVersionArgs
     $argv += @("-f", (Join-Path $gui "linux/Dockerfile"),
                "--output", "type=local,dest=$tmp", $root)
     & docker @argv
@@ -117,7 +120,9 @@ function Build-Windows([string]$triple, [string]$arch) {
     # stale installers of the other flavor must not be collected
     if (Test-Path $bundle) { Remove-Item $bundle -Recurse -Force }
     $env:SSRSNG_BAKE = if ($script:fl -eq "full") { "rs,ss" } else { "none" }
-    $argv = @("tauri", "build", "--bundles", "nsis,msi")
+    $argv = @("tauri", "build", "--bundles", "nsis,msi") + (Get-TauriVersionArgs)
+    # a voiceless copy updates from the voiceless installers
+    if ($script:fl -eq "voiceless") { $argv += @("--config", "tauri.voiceless.json") }
     if ($triple) {
         if ((& rustup target list --installed) -notcontains $triple) {
             & rustup target add $triple
@@ -155,6 +160,7 @@ function Build-Windows([string]$triple, [string]$arch) {
     $portable = Join-Path $bundle "portable/ss-rs-ng_$($version)_$arch-portable.exe"
     New-Item -ItemType Directory -Force -Path (Split-Path $portable -Parent) | Out-Null
     Copy-Item $exe $portable -Force
+    Reset-BundleType $portable
     $files = @(Get-ChildItem (Join-Path $bundle "nsis") -Filter "*.exe") +
              @(Get-ChildItem (Join-Path $bundle "msi") -Filter "*.msi") +
              @(Get-Item $portable)
