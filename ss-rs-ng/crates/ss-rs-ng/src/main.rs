@@ -3,11 +3,15 @@
 //! Output is byte-identical to the original engine.
 //!
 //! ```text
-//! ss-rs-ng --version realspeak "Hello there." hello.wav
+//! ss-rs-ng "Hello there."
+//! ss-rs-ng --version realspeak --rate 3 "Hello there." hello.wav
 //! ss-rs-ng "Hello there." -o hello.wav --speech "C:\Program Files\ScanSoft\RealSpeak Solo v4\speech"
 //! ss-rs-ng --file script.txt out.wav
 //! ss-rs-ng --serve < requests.tsv
 //! ```
+
+#[path = "../../../ttsbuild/ttsvoice/cli.rs"]
+mod cli;
 
 use ss_rs_ng::{Backend, Pack};
 use std::io::{Read, Write};
@@ -22,10 +26,16 @@ USAGE:
     ss-rs-ng [options] --file <path>|- [out.wav]
     ss-rs-ng [options] --serve
 
+With no output file the speech plays.
+
 OPTIONS:
-    -o, --out <path>          WAV output, also the last positional; `-` is
-                              standard output                        [speech.wav]
+    -o, --out <path>          WAV output, as is a last word ending in .wav;
+                              `-` is standard output
     -f, --file <path>         Read the text from a file; `-` is standard input
+        --rate <-10..10>      Speed; 10 is three times as fast, within the
+                              engine's 0.51x to 2.51x                  [0]
+        --pitch <-10..10>     Taken for every engine's CLI alike; this engine
+                              has no pitch control, so it does nothing
         --speech <dir>        The install's `speech` directory (the one holding
                               `components`); not needed if the voice is built in
         --version <pack>      scansoft | realspeak. Otherwise the pack is told
@@ -69,7 +79,10 @@ they can be typed: \u{238B}\\pause=500\\, \u{238B}\\rate=70\\,
 struct Args {
     text: Option<String>,
     file: Option<String>,
-    out: String,
+    out: Option<String>,
+    /// The protocol's -10..10 rate, as --ttsvoice maps it to \rate=.
+    rate: Option<i32>,
+    pitch: bool,
     speech: Option<PathBuf>,
     pack: Option<String>,
     voice: String,
@@ -101,7 +114,9 @@ fn parse(argv: &[String]) -> Result<Args, String> {
     let mut a = Args {
         text: None,
         file: None,
-        out: "speech.wav".into(),
+        out: None,
+        rate: None,
+        pitch: false,
         speech: None,
         pack: None,
         voice: "Tom".into(),
@@ -137,6 +152,15 @@ fn parse(argv: &[String]) -> Result<Args, String> {
                 a.engine_volume = Some(num(next("--engine-volume")?, "--engine-volume")?.min(100))
             }
             "--speed" => a.speed = Some(num(next("--speed")?, "--speed")?),
+            "--rate" | "--pitch" => {
+                let v = next(arg)?;
+                let n = v.trim().parse::<f64>().ok().filter(|n| n.is_finite()).ok_or_else(|| format!("{arg} {v}: not a number"))?;
+                if arg == "--rate" {
+                    a.rate = Some(n.round().clamp(-10.0, 10.0) as i32);
+                } else {
+                    a.pitch = n != 0.0;
+                }
+            }
             "--raw" => a.raw = true,
             "--serve" => a.serve = true,
             "-q" | "--quiet" => a.quiet = true,
@@ -147,30 +171,32 @@ fn parse(argv: &[String]) -> Result<Args, String> {
         }
         k += 1;
     }
-    // Positionals are `[text] [out]`; with --file or --serve there is no
-    // text, so the only one is `[out]` (or nothing, for --serve).
-    let mut pos = pos.into_iter();
-    if a.file.is_none() && !a.serve {
-        a.text = pos.next();
-    }
-    if let Some(p) = pos.next() {
-        if a.serve {
+    // Positionals are the text's words, and an output file last (one word
+    // ending in .wav); with --file the output file can be the only one.
+    if a.serve {
+        if let Some(p) = pos.first() {
             return Err(format!("`{p}`: --serve takes its text and paths from standard input"));
         }
+    }
+    if let Some(p) = cli::trailing_out(&mut pos, a.file.is_some()) {
         if out.is_some() {
             return Err(format!("`{p}`: the output is already given with --out"));
         }
         out = Some(p);
     }
-    if let Some(p) = pos.next() {
-        return Err(format!("`{p}`: too many arguments; quote the text if it has spaces (try --help)"));
+    if !pos.is_empty() {
+        if a.file.is_some() {
+            return Err(format!("`{}`: the text is already given with --file", pos.join(" ")));
+        }
+        a.text = Some(pos.join(" "));
     }
     if a.volume.is_some() && a.engine_volume.is_some() {
         return Err("give --volume or --engine-volume, not both".into());
     }
-    if let Some(o) = out {
-        a.out = home(o);
+    if a.rate.is_some() && a.speed.is_some() {
+        return Err("give --rate or --speed, not both".into());
     }
+    a.out = out.map(home);
     Ok(a)
 }
 
@@ -216,7 +242,19 @@ fn run() -> Result<(), String> {
         print!("{USAGE}");
         return Ok(());
     }
-    let a = parse(&argv)?;
+    let mut a = parse(&argv)?;
+    // a --ttsvoice id (realspeak-samantha) names the pack as well as the voice
+    if a.pack.is_none() {
+        if let Some((p, n)) = a.voice.split_once('-') {
+            if ss_rs_ng::PACKS.iter().any(|k| k.eq_ignore_ascii_case(p)) {
+                a.pack = Some(p.to_ascii_lowercase());
+                a.voice = n.to_string();
+            }
+        }
+    }
+    if a.pitch && !a.quiet {
+        eprintln!("ss-rs-ng: --pitch does nothing: this engine has no pitch control");
+    }
     if a.list {
         println!("ss-rs-ng {}", env!("CARGO_PKG_VERSION"));
         for name in ss_rs_ng::PACKS {
@@ -272,7 +310,8 @@ fn run() -> Result<(), String> {
     let vol = a
         .engine_volume
         .unwrap_or_else(|| ss_rs_ng::engine_volume(a.volume.unwrap_or(ss_rs_ng::DEFAULT_VOLUME)));
-    let pre = ss_rs_ng::prefix(vol, a.speed);
+    let speed = a.speed.or(a.rate.map(ss_rs_ng::ttsvoice::speed_for));
+    let pre = ss_rs_ng::prefix(vol, speed);
 
     if a.serve {
         return serve(pack, voice, be, from, &a, &pre);
@@ -291,7 +330,11 @@ fn run() -> Result<(), String> {
         return Err("the engine produced no audio".into());
     }
     let bytes = if a.raw { pcm.clone() } else { ss_rs_ng::wav(&pcm, eng.rate) };
-    write_out(&a.out, &bytes)?;
+    match &a.out {
+        Some(out) => write_out(out, &bytes)?,
+        None if a.raw => return Err("--raw needs an output file (-o)".into()),
+        None => return cli::play_wav(&bytes),
+    }
     if !a.quiet {
         let secs = pcm.len() as f64 / 2.0 / eng.rate as f64;
         eprintln!(

@@ -27,6 +27,11 @@ pub const SAMPLE_RATE: u32 = 22050;
 /// nearest in log speed; past 0.51× and 2.51× it can go no further.
 const SPEEDS: [u32; 21] = [1, 1, 1, 1, 2, 8, 15, 22, 31, 40, 50, 54, 58, 63, 68, 74, 81, 88, 97, 100, 100];
 
+/// The engine's `\rate=` for the protocol's rate; the CLI's --rate too.
+pub fn speed_for(rate: i32) -> u32 {
+    SPEEDS[(rate.clamp(-10, 10) + 10) as usize]
+}
+
 /// The largest `A` frame, and the most text one `serve` request may carry.
 const FRAME: usize = 64 << 10;
 const MAX_TEXT: usize = 64 << 20;
@@ -410,7 +415,7 @@ fn open(v: &SystemVoice) -> Result<Engine, String> {
 /// request at another rate renders what a fresh one does (`\rate=50\` is
 /// the same bytes as none).
 fn say(eng: &mut Engine, text: &[u8], rate: i32, volume: i32) -> Result<Vec<u8>, String> {
-    let speed = SPEEDS[(rate.clamp(-10, 10) + 10) as usize];
+    let speed = speed_for(rate);
     let pre = crate::prefix(crate::engine_volume(crate::DEFAULT_VOLUME), Some(speed));
     let mut pcm = eng.say(&[pre.as_slice(), text].concat())?;
     gain(&mut pcm, volume.clamp(0, 100));

@@ -11,7 +11,8 @@ It is not a re-voicing or an imitation:
 - no vendor DLL is executed natively, and nothing Windows-only is needed at run time.
 
 ```text
-ss-rs-ng --version realspeak "Hello there." hello.wav
+ss-rs-ng "Hello there."
+ss-rs-ng --version realspeak --rate 3 "Hello there." hello.wav
 ss-rs-ng --voice Isabel --voices ~/voices "Hola, ¿cómo estás?" hola.wav
 ss-rs-ng "Hello there." -o hello.wav --speech ..\RealSpeak\speech
 ss-rs-ng --file script.txt out.wav --speech ../ScanSoft/speech
@@ -97,16 +98,20 @@ from its install through the interpreter, or is passed over in a loose folder. `
 
 ## Options
 
-The positionals are `"text" [out.wav]`, or only `[out.wav]` with `--file`. Options can go
-anywhere.
+The positionals are the text's words, then an output file when the last one is a single word
+ending in `.wav`; with `--file` the output file can be the only one. With no output file the
+speech plays. Options can go anywhere. `--rate`, `--pitch` and `--volume` take the scales
+every ttsbuild engine's CLI shares.
 
 | option | |
 |---|---|
-| `-o, --out <path>` | WAV output, the same as the last positional; `-` is standard output. Default `speech.wav` |
+| `-o, --out <path>` | WAV output, as is a last word ending in `.wav`; `-` is standard output. With neither, the speech plays |
 | `-f, --file <path>` | read the text from a file; `-` is standard input |
 | `--speech <dir>` | the install's `speech` directory |
 | `--version scansoft\|realspeak` | which engine, if not detected |
-| `--voice <name\|dir>` | one of the voices above, default Tom, or a voice's folder |
+| `--voice <name\|dir\|id>` | one of the voices above, default Tom, a voice's folder, or a `--ttsvoice` id (`realspeak-samantha`, `scansoft-tom`) |
+| `--rate <-10..10>` | speaking rate, 0 normal, 10 three times as fast, as far as `\rate=` goes (0.51× to 2.51×); or `--speed` |
+| `--pitch <-10..10>` | taken, and does nothing: these voices have no pitch control |
 | `--voices <dir>` | where else to look for a voice that is not built in; any number |
 | `--volume <0-100>` | SAPI's volume, default 100. The engine gets 77/128 of it as `\vol=` (100 → 60), as the patched NextUp SAPI DLL sends it, so no voice clips (below) |
 | `--engine-volume <0-100>` | the engine's own `\vol=` instead, unscaled. 100 is what the stock RealSpeak SAPI voice sends |
