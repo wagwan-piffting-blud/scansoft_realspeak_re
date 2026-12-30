@@ -22,6 +22,11 @@ ss-rs-ng-trace - which unit each half-phone got, and what it cost
     ss-rs-ng-trace [options] \"text\"        trace: one row per half-phone, as JSON
     ss-rs-ng-trace --show <id> [--slot K]  a stored trace again, or one slot in full
     ss-rs-ng-trace --list                  the stored traces
+    ss-rs-ng-trace --units [-o out.tsv]    the voice's whole unit inventory, as TSV
+    ss-rs-ng-trace --unit-keys [-o f.tsv]  each unit's triphone keys (prev/next phone; * = any)
+    ss-rs-ng-trace --unit-records [-o f.tsv]  each unit's whole position-table record, hex
+    ss-rs-ng-trace --decode-corpus -o f.wav  the voice's whole audio, read by the engine's
+                                           own unit reader (22,050 Hz; sample = engine position)
     ss-rs-ng-trace --mcp                   serve the tools over MCP (stdio)
 
     --voice <name|dir>    Tom (default), or any voice ss-rs-ng finds
@@ -33,6 +38,8 @@ ss-rs-ng-trace - which unit each half-phone got, and what it cost
     --slot <K>            after tracing, show row K in full
     --top <N>             candidates shown for a slot [10]
     --table               an aligned table instead of JSON
+    --segments <N>        --decode-corpus: only the first N segments
+    --jobs <N>            --decode-corpus: engines decoding at once [8]
 
 Traces are kept in $SSRSNG_TRACE_CACHE or ~/.cache/ss-rs-ng-trace.
 ";
@@ -48,7 +55,8 @@ RealSpeak's F0 term, or penalty, ScanSoft's 50,000), and whether that join conti
 `trace_slot` for one slot's candidates (cheapest path first) with every target sub-cost, `trace_rows` to page a long \
 trace, `trace_diff` for where two runs part (two ids, or one text with two option sets). Costs are the engine's \
 integers, 1.0 = 100,000. Traces are stored by id for any client. Only voicefont builds the tracer has hooks for \
-can be traced: RealSpeak 2006 Tom and ScanSoft 2004 Tom.";
+can be traced: RealSpeak 2006 Tom and ScanSoft 2004 Tom. `locate`: the same Tom unit in Speechify 3.0.5, ScanSoft 2004 \
+and RealSpeak 2006 (uid and recording in each).";
 
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -72,6 +80,8 @@ fn cli(argv: &[String]) -> Result<(), String> {
     }
     let mut o = tr::Options::default();
     let (mut table, mut slot, mut top, mut show, mut list, mut wav) = (false, None, 10usize, None, false, None);
+    let (mut units, mut unit_keys, mut corpus, mut nseg, mut jobs) = (false, false, false, None, 8usize);
+    let mut unit_records = false;
     let mut k = 0;
     while k < argv.len() {
         let a = argv[k].as_str();
@@ -91,7 +101,19 @@ fn cli(argv: &[String]) -> Result<(), String> {
             "--top" => top = num(next(a)?)?,
             "--show" => show = Some(next(a)?),
             "--list" => list = true,
+            "--units" => units = true,
+            "--unit-keys" => {
+                units = true;
+                unit_keys = true;
+            }
+            "--unit-records" => {
+                units = true;
+                unit_records = true;
+            }
             "--table" => table = true,
+            "--decode-corpus" => corpus = true,
+            "--segments" => nseg = Some(num(next(a)?)?),
+            "--jobs" => jobs = num(next(a)?)?,
             s if s.starts_with('-') => return Err(format!("unknown option `{s}` (try --help)")),
             s => {
                 if !o.text.is_empty() {
@@ -101,6 +123,48 @@ fn cli(argv: &[String]) -> Result<(), String> {
             }
         }
         k += 1;
+    }
+    if corpus {
+        return decode_corpus(o, wav, nseg, jobs);
+    }
+    if units {
+        if o.text.trim().is_empty() {
+            o.text = "a.".into();
+        }
+        let (build, v) = tr::units(o)?;
+        if unit_records {
+            let mut tsv = format!("# {build}: {} units; each one's position-table record, hex\nunit\tphone\thalf\tpos\tlen\trecord\n",
+                                  v.len());
+            for u in &v {
+                let hex: String = u.raw.iter().map(|b| format!("{b:02x}")).collect();
+                tsv.push_str(&format!("{}\t{}\t{}\t{}\t{}\t{hex}\n", u.unit, tr::phone_name(u.code).0, u.half, u.pos, u.len));
+            }
+            match wav {
+                Some(w) => std::fs::write(&w, tsv).map_err(|e| format!("{w}: {e}"))?,
+                None => print!("{tsv}"),
+            }
+            return Ok(());
+        }
+        let mut tsv = if unit_keys {
+            format!("# {build}: {} units; the triphone keys listing each\nunit\tphone\thalf\tkeys\n", v.len())
+        } else {
+            format!("# {build}: {} units; pos and len in 0.1 ms ticks\nunit\tcode\tphone\tipa\thalf\tpos\tlen\tveto\n", v.len())
+        };
+        let side = |c: u8| if c == tr::ANY_PHONE { "*".to_string() } else { tr::phone_name(c).0.to_string() };
+        for u in v.iter().filter(|_| unit_keys) {
+            let keys: Vec<String> = u.keys.iter().map(|&(p, n)| format!("{}/{}", side(p), side(n))).collect();
+            tsv.push_str(&format!("{}\t{}\t{}\t{}\n", u.unit, tr::phone_name(u.code).0, u.half, keys.join(" ")));
+        }
+        for u in v.iter().filter(|_| !unit_keys) {
+            let (name, ipa) = tr::phone_name(u.code);
+            tsv.push_str(&format!("{}\t{:#04x}\t{name}\t{}\t{}\t{}\t{}\t{}\n", u.unit, u.code, ipa.unwrap_or_default(), u.half,
+                                  u.pos, u.len, u.veto as u8));
+        }
+        match wav {
+            Some(w) => std::fs::write(&w, tsv).map_err(|e| format!("{w}: {e}"))?,
+            None => print!("{tsv}"),
+        }
+        return Ok(());
     }
     if list {
         let all = tr::list(50);
@@ -235,8 +299,26 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer"}}}},
         {"name": "voices", "description": "The voices ss-rs-ng finds (built in and in its voice folders), and the voicefont builds the tracer can trace.",
          "inputSchema": {"type": "object", "properties": {"voices": {"type": "array", "items": {"type": "string"}}}}},
+        {"name": "locate", "description": LOCATE_DOC,
+         "inputSchema": {"type": "object", "properties": {
+             "system": {"type": "string", "enum": ["speechify", "scansoft", "realspeak"]},
+             "uid": {"type": "integer", "description": "Speechify's unit id, or the engine's unit index (a trace row's unit)"},
+             "recording": {"type": "string", "description": "a studio recording's name, e.g. news09_018"},
+             "t_ms": {"type": "number", "description": "a time in that recording, ms"}}}},
     ])
 }
+
+const LOCATE_DOC: &str = "Find one unit of Tom in all three of his voice databases: Speechify 3.0.5 (tom.vin / tom8.vdb), \
+ScanSoft 2004 and RealSpeak 2006 (the spfy-trace server has the same tool, with the same answers). Give system (speechify, \
+scansoft or realspeak) and uid (Speechify's unit id, or the engine's unit index as this tracer shows it), or recording and \
+t_ms for what each database holds at that point of a studio recording. Returns, per database, the twin unit: same phone and \
+half, overlapping it in the recording by iou >= 0.5. Each has uid, recording, t_ms (start in the recording), dur_ms, phone \
+(that system's own label), lh (the L&H+ symbol), ipa, half, pos and len (engines only, 0.1 ms ticks), placed (how its \
+recording time was found: own, anchor, placed, via-realspeak, none), iou, and via when the twin was reached through the \
+third database. null: no twin there (cut from that database). An engine unit with no known recording has likely: the \
+recordings it can be from, going by the placed units stored around it; when both lie in one recording, that one with \
+t_from..t_to, the stretch of it between them (a part Speechify cut). The map is built by `python -m viz.unitmap build` \
+in the Speechify repo.";
 
 fn options(a: &Value, text: &str) -> tr::Options {
     let s = |k: &str| a.get(k).and_then(Value::as_str).map(str::to_string);
@@ -291,6 +373,11 @@ fn call(name: &str, a: &Value) -> Result<Value, String> {
             Ok(tr::diff(&x, &y, n("limit", 30)))
         }
         "trace_list" => Ok(json!({"traces": tr::list(n("limit", 20)), "cache": tr::cache_dir()})),
+        "locate" => {
+            let s = |k: &str| a.get(k).and_then(Value::as_str);
+            let uid = a.get("uid").and_then(Value::as_u64).map(|x| x as u32);
+            tr::unitmap::get()?.locate(s("system"), uid, s("recording"), a.get("t_ms").and_then(Value::as_f64))
+        }
         "voices" => {
             let extra: Vec<PathBuf> = a
                 .get("voices")
@@ -315,6 +402,56 @@ fn call(name: &str, a: &Value) -> Result<Value, String> {
         }
         _ => Err(format!("no tool {name}")),
     }
+}
+
+/// `--decode-corpus`: the whole data through the engine's unit reader, to
+/// `wav`, with `<wav>.json` beside it (segments, short reads, timing).
+fn decode_corpus(mut o: tr::Options, wav: Option<String>, nseg: Option<usize>, jobs: usize) -> Result<(), String> {
+    let wav = wav.ok_or("--decode-corpus needs -o <out.wav>")?;
+    if o.text.trim().is_empty() {
+        o.text = "a.".into();
+    }
+    let t0 = std::time::Instant::now();
+    let (build, units) = tr::units(o.clone())?;
+    let mut segs = tr::corpus::segments(&units);
+    let all = segs.len();
+    if let Some(n) = nseg {
+        segs.truncate(n);
+    }
+    eprintln!("{build}: {} units, {} segments (decoding {})", units.len(), all, segs.len());
+    let d = tr::corpus::decode_parallel(&o, segs.clone(), jobs)?;
+    let secs = t0.elapsed().as_secs_f64();
+    let mut f = std::io::BufWriter::new(std::fs::File::create(&wav).map_err(|e| format!("{wav}: {e}"))?);
+    f.write_all(&tr::corpus::wav_header(d.pcm.len(), tr::corpus::RATE)).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::with_capacity(d.pcm.len() * 2);
+    for s in &d.pcm {
+        bytes.extend_from_slice(&s.to_le_bytes());
+    }
+    f.write_all(&bytes).map_err(|e| e.to_string())?;
+    f.flush().map_err(|e| e.to_string())?;
+    let info = json!({
+        "build": build,
+        "engine": o.engine,
+        "rate": tr::corpus::RATE,
+        "samples": d.pcm.len(),
+        "units": units.len(),
+        "segments": d.segments,
+        "segments_total": all,
+        "short_reads": d.short.len(),
+        "short": d.short.iter().take(50).map(|s| json!({"start": s.0, "len": s.1, "got": s.2})).collect::<Vec<_>>(),
+        "seconds": secs,
+        "reader": "synth_155mrf22 FUN_10005b60 + FUN_10005c30, interpreted",
+        "positions": "sample k = the engine's position k (0.1 ms ticks x 2.205, FUN_10003550)",
+    });
+    std::fs::write(format!("{wav}.json"), serde_json::to_string_pretty(&info).unwrap()).map_err(|e| e.to_string())?;
+    eprintln!(
+        "wrote {wav}: {} samples ({:.1} s of audio) in {:.0} s; {} short reads",
+        d.pcm.len(),
+        d.pcm.len() as f64 / tr::corpus::RATE as f64,
+        secs,
+        d.short.len()
+    );
+    Ok(())
 }
 
 fn serve() {

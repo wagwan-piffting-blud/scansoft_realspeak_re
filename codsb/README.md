@@ -10,6 +10,10 @@ Status (2026-10-23):
   full Tom corpora (4.07 h and 4.98 h).
 - **Not bit-exact.** Every known departure from the engine is listed below with
   its fix location.
+- **For an exact whole-corpus decode, use `ss-rs-ng-trace --decode-corpus`** (2026-12-14):
+  it runs the engine's own unit reader and matches real renders at NCC 1.00000. Measured
+  against it, this tool's corpus WAVs sit 40 samples early (the codec delay) and differ by
+  16.6 dB SNR. See `ss-rs-ng/README.md`, "The whole voice data, decoded by the engine's own reader".
 
 The format and codec are documented in full in
 `%USERPROFILE%\Documents\ssrs_re\README_TECHNICAL.md` §2–§8. This file covers

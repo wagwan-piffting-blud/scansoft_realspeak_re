@@ -182,6 +182,34 @@ Builder's 40 example transcriptions) and words that produce the rest:
 voicefont's (`0x8d` there, `0x8b` here; `tS` there, `C` here), so something between them
 recodes; not traced.
 
+## Unit inventory
+
+`ss-rs-ng-trace --units` reads every unit from the search context (`ctx`, the candidate
+function's first argument) at the first slot scored (`Inventory` in `lib.rs`):
+
+| | RS | SS |
+|---|---|---|
+| position table | `ctx+0x3c`, 20 bytes a unit | `ctx+0x2c`, 16 bytes a unit |
+| position | dword 0 & 0x7fffffff, 0.1 ms ticks (bit 31: veto) | same |
+| length, 0.1 ms ticks | `byte[4] << 4 \| byte[5] >> 4` | `byte[0xb] << 4 \| byte[0xc] >> 4` |
+| triphone lists (left half; right half +0x14) | `ctx+0x2c+0x8c0` (`FUN_10018e00`) | `ctx+0x1c+0xd0` (`FUN_10015e50`) |
+
+A list header is five dwords: key count, sorted u32 keys, first-entry offsets, entry total,
+unit lists. A key is `((prev·131)+centre)·131+next` over phone byte − 0x23, 130 meaning any;
+a unit's phone is the centre of any key that lists it (none is listed under two). Tom:
+RS 420,109 units (4.57 h), SS 323,921 (3.56 h).
+
+Both data files hold the recordings in Speechify 3.0.5's vdb order (3 inversions among ~1,000
+anchored recordings, in each), as speech chunks joined by exactly 300-tick spacers; pauses and
+pruned stretches fall between chunks. A unit that survives in two databases has the same
+length to within 0.5 ms (median) / 3.6 ms (p90). The Speechify repo's `viz/unitmap.py` builds
+the three-way map on that: 6-phone (then 4-phone) windows with matching lengths anchor a chunk
+to (recording, offset); unanchored chunks are slid over the recordings their neighbours allow;
+units pair up by time overlap (twin = same phone and half, IoU ≥ 0.5; every such pair agrees
+on the phone, and 96–97 % on both neighbours' phones). Coverage (2026-12-13): 65 % of
+Speechify's units have a RealSpeak twin, 70 % a ScanSoft twin. RealSpeak holds none of the
+`swi_*` (SpeechWorks company) recordings.
+
 ## Not yet
 
 - **Other voices.** Their voicefonts are other builds. The same functions should be findable

@@ -315,9 +315,53 @@ Its tools:
 | `trace_diff` | where two runs part: two ids, or one text with two option sets |
 | `trace_list` | the stored traces |
 | `voices` | the voices ss-rs-ng can find |
+| `locate` | the same Tom unit in Speechify 3.0.5, ScanSoft 2004 and RealSpeak 2006 (below) |
 
 Only voicefont builds with known hooks can be traced: RealSpeak 2006 Tom and ScanSoft 2004
 Tom. Every voicefont is its own build, so any other voice gets an error naming its sha256.
+
+### The unit inventory, and one Tom across three databases
+
+`--units` writes a voice's whole unit inventory as TSV, read from the search context the
+first time the voicefont scores a slot: each unit's phone and half (from the triphone
+candidate lists), and its position and length in the voice data (0.1 ms ticks):
+
+```text
+target/release/ss-rs-ng-trace --units --version realspeak -o realspeak_units.tsv   # 420,109 units
+target/release/ss-rs-ng-trace --units --version scansoft -o scansoft_units.tsv     # 323,921 units
+```
+
+Both Toms and Speechify 3.0.5's Tom were cut from the same studio recordings with the same
+segmentation, and both voice data files hold those recordings in Speechify's order, as speech
+chunks joined by 30 ms spacers. The Speechify repo's `python -m viz.unitmap build` aligns the
+three into one map (`~/.local/share/tom-unitmap`, or `$TOM_UNITMAP`), and the `locate` tool
+answers from it: give `system` and `uid` (a trace row's `unit`), or `recording` and `t_ms`, and
+it returns that unit's twin in each database (same phone and half, overlapping by IoU ≥ 0.5),
+each with its uid, recording, time in the recording and length. Speechify's `spfy-trace`
+server has the same tool, with the same JSON (`viz/check_unitmap.py` checks the two agree).
+Layout and method: `ssrs_re/notes/unit_trace.md`, "Unit inventory".
+
+### The whole voice data, decoded by the engine's own reader
+
+`--decode-corpus -o out.wav` decodes a voice's whole `.dat` the way the synthesizer reads a unit:
+`synth_155mrf22`'s `FUN_10005b60(obj, pos, len)` (cold decoder, 6 lookback frames, the 40-sample
+codec delay) and `FUN_10005c30(obj, &n, out)`, called from a probe in the interpreter once per
+segment (one per run of contiguous units, to the next run's start). Sample k of the WAV
+(22,050 Hz) is the engine's position k: 0.1 ms ticks convert as `FUN_10003550` does,
+`q31(t, 0x1a3d70a4) + 2t`. `--jobs N` (default 8) splits the segments over N engines; every
+segment starts cold, so the output is byte-identical to one engine's. `<out>.json` beside it
+records the segments and any short read (the last spacer can run past the end of the data).
+
+```text
+target/release/ss-rs-ng-trace --version realspeak --decode-corpus -o realspeak_tom_full.wav   # 4:58:40, ~5 min
+target/release/ss-rs-ng-trace --version scansoft --decode-corpus -o scansoft_tom_full.wav     # 4:04:18, ~4 min
+```
+
+Every run a real render played matches this audio at NCC 1.00000 with gain 0.5 (the engine's
+volume); the residual is int16 rounding (median 68.5 dB RealSpeak, 71.5 dB ScanSoft).
+`codsb_dump`'s whole-corpus WAVs sit 40 samples early (the codec delay) and differ from the
+engine by 16.6 dB SNR (correlation 0.99). The Speechify repo's reverse tracer reads these
+decodes (`viz/tools/reverse/engines.py`) so Tom's traces can find ScanSoft and RealSpeak units.
 
 ### Phone names
 

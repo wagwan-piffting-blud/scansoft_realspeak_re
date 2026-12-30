@@ -8,6 +8,9 @@
 //! Each voicefont is its own build, so the hooks are per build (`BUILDS`),
 //! found in Ghidra; see ssrs_re's notes/unit_trace.md.
 
+pub mod corpus;
+pub mod unitmap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use ss_rs_ng_host::{Guest, Probe};
@@ -47,6 +50,24 @@ pub struct Build {
     pub f0: Option<F0>,
     /// ScanSoft's 50,000 join penalties (`FUN_10007f20`; see `penalty_term`).
     pub penalty: bool,
+    pub inv: Inventory,
+}
+
+/// Where the search context keeps the whole unit inventory
+/// (`US_BuildCandidateNodes`, and the triphone lookup RS `FUN_10018e00` /
+/// SS `FUN_10015e50`).
+pub struct Inventory {
+    /// The position table, `rec` bytes a unit: dword 0 is the position in
+    /// 0.1 ms ticks (bit 31: veto), and the length in ticks is
+    /// `byte[len_hi] << 4 | byte[len_lo] >> 4`.
+    pub table: u32,
+    pub rec: u32,
+    pub len_hi: u32,
+    pub len_lo: u32,
+    /// The triphone candidate lists, left half then right, 0x14 bytes each:
+    /// key count, sorted u32 keys `((prev·131)+centre)·131+next` (phone byte
+    /// − 0x23, 130 = any), first-entry offsets, entry total, unit lists.
+    pub lists: u32,
 }
 
 /// RealSpeak's join F0 term (`FUN_1000b230`), the one term it adds even to a
@@ -122,6 +143,7 @@ const RS_TOM: Build = Build {
     ],
     f0: Some(F0 { index: 0x1002_4d18, cv: 0x1002_fd4c }),
     penalty: false,
+    inv: Inventory { table: 0x3c, rec: 20, len_hi: 4, len_lo: 5, lists: 0x2c + 0x8c0 },
 };
 
 /// ScanSoft 2004 Tom: scorer `FUN_100073a0`, join `FUN_10007f20`.
@@ -153,6 +175,7 @@ const SS_TOM: Build = Build {
     ],
     f0: None,
     penalty: true,
+    inv: Inventory { table: 0x2c, rec: 16, len_hi: 0xb, len_lo: 0xc, lists: 0x1c + 0xd0 },
 };
 
 pub const BUILDS: &[Build] = &[RS_TOM, SS_TOM];
@@ -224,6 +247,28 @@ pub struct Trace {
     pub notes: Vec<String>,
 }
 
+/// One unit of the voice's inventory ([`Inventory`]).
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct InvUnit {
+    pub unit: u32,
+    pub code: u8,
+    pub half: char,
+    /// In 0.1 ms ticks.
+    pub pos: u32,
+    pub len: u32,
+    pub veto: bool,
+    /// The triphone keys whose list holds the unit, as (prev, next) phone
+    /// bytes; [`ANY_PHONE`] where the key leaves that side open.
+    #[serde(default)]
+    pub keys: Vec<(u8, u8)>,
+    /// The unit's whole position-table record, as stored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub raw: Vec<u8>,
+}
+
+/// A triphone key's side that matches any phone.
+pub const ANY_PHONE: u8 = 0xff;
+
 #[derive(Default)]
 struct Rec {
     build: Option<&'static Build>,
@@ -232,6 +277,7 @@ struct Rec {
     notes: Vec<String>,
     /// The voicefont's sha256 when no build matched it.
     unknown: Option<String>,
+    inventory: Option<Result<Vec<InvUnit>, String>>,
 }
 
 struct Recorder {
@@ -239,6 +285,63 @@ struct Recorder {
     base: u32,
     pref: u32,
     out: Rc<RefCell<Rec>>,
+    want_inventory: bool,
+}
+
+/// Every unit the triphone lists name, with its phone and half from the list
+/// it is in, and its position and length from the position table.
+fn read_inventory(b: &Build, ctx: u32, m: &Mem) -> Result<Vec<InvUnit>, String> {
+    let inv = &b.inv;
+    let mut phone: Vec<Option<(u8, char)>> = Vec::new();
+    let mut ukeys: Vec<Vec<(u8, u8)>> = Vec::new();
+    let side = |v: u32| if v >= 130 { ANY_PHONE } else { v as u8 + 0x23 };
+    for (h, half) in [(0u32, 'l'), (1, 'r')] {
+        let s = ctx + inv.lists + h * 0x14;
+        let (count, keys, offs, total, lists) = (m.r32(s), m.r32(s + 4), m.r32(s + 8), m.r32(s + 12), m.r32(s + 16));
+        if count == 0 || count > 1 << 22 || total > 1 << 24 {
+            return Err(format!("half {half}: implausible list header (count {count}, total {total})"));
+        }
+        for i in 0..count {
+            let key = m.r32(keys + 4 * i);
+            let centre = ((key / 131) % 131) as u8;
+            if centre >= 130 {
+                return Err(format!("half {half}: key {i} has no centre phone"));
+            }
+            let code = centre + 0x23;
+            let pn = (side(key / (131 * 131)), side(key % 131));
+            let a = m.r32(offs + 4 * i);
+            let e = if i + 1 == count { total } else { m.r32(offs + 4 * (i + 1)) };
+            for j in a..e {
+                let u = m.r32(lists + 4 * j) as usize;
+                if u >= phone.len() {
+                    phone.resize(u + 1, None);
+                    ukeys.resize(u + 1, Vec::new());
+                }
+                if !ukeys[u].contains(&pn) {
+                    ukeys[u].push(pn);
+                }
+                match phone[u] {
+                    None => phone[u] = Some((code, half)),
+                    Some(p) if p == (code, half) => {}
+                    Some((c0, h0)) => {
+                        return Err(format!("unit {u} listed as {c0:#04x} {h0} and {code:#04x} {half}"));
+                    }
+                }
+            }
+        }
+    }
+    let table = m.r32(ctx + inv.table);
+    let mut out = Vec::with_capacity(phone.len());
+    for (u, p) in phone.iter().enumerate() {
+        let Some((code, half)) = *p else { continue };
+        let rec = table + u as u32 * inv.rec;
+        let w = m.r32(rec);
+        let len = (m.r8(rec + inv.len_hi) as u32) << 4 | (m.r8(rec + inv.len_lo) as u32) >> 4;
+        let raw = (0..inv.rec).map(|i| m.r8(rec + i)).collect();
+        out.push(InvUnit { unit: u as u32, code, half, pos: w & 0x7fff_ffff, len, veto: w >> 31 != 0,
+                           keys: std::mem::take(&mut ukeys[u]), raw });
+    }
+    Ok(out)
 }
 
 impl Recorder {
@@ -280,6 +383,10 @@ impl Recorder {
 
     fn on_cands(&mut self, b: &'static Build, args: &[u32; 8], eax: u32, g: &mut Guest, c: &mut Cpu, m: &mut Mem) {
         let ctx = args[0];
+        if self.want_inventory && self.out.borrow().inventory.is_none() {
+            let inv = read_inventory(b, ctx, m);
+            self.out.borrow_mut().inventory = Some(inv);
+        }
         let slot = args[1] as u16 as i16 as i32;
         let list = if b.lists_by_ref { m.r32(args[2]) } else { args[2] };
         let n = if b.wide { (eax as u16 as i16).max(0) as u32 } else { eax & 0xff };
@@ -490,7 +597,7 @@ pub const PHONES: [(u8, &str, Option<&str>); 46] = [
 
 /// An engine phone byte's name and IPA; a byte [`PHONES`] lacks is itself
 /// when printable.
-fn phone_name(b: u8) -> (String, Option<String>) {
+pub fn phone_name(b: u8) -> (String, Option<String>) {
     match PHONES.iter().find(|p| p.0 == b) {
         Some(&(_, name, ipa)) => (name.to_string(), ipa.map(str::to_string)),
         None if b.is_ascii_graphic() => ((b as char).to_string(), None),
@@ -517,6 +624,28 @@ pub struct Options {
 /// mono, and its sample rate. Runs on the calling thread, which needs
 /// `ss_rs_ng::ENGINE_STACK` (`trace` does that).
 pub fn run(o: &Options) -> Result<(Trace, Vec<u8>, u32), String> {
+    run_with(o, false).map(|(t, pcm, rate, _)| (t, pcm, rate))
+}
+
+/// The voice's whole unit inventory ([`InvUnit`], by unit) and its build's
+/// name, read from the search context while `o.text` is synthesized. Needs
+/// `ss_rs_ng::ENGINE_STACK` (`units` does that).
+pub fn read_units(o: &Options) -> Result<(String, Vec<InvUnit>), String> {
+    let (t, _, _, inv) = run_with(o, true)?;
+    match inv {
+        Some(r) => r.map(|v| (t.build, v)),
+        None => Err("the voicefont scored no slot, so there was no search context to read".into()),
+    }
+}
+
+/// `read_units` on a thread with the engine's stack.
+pub fn units(o: Options) -> Result<(String, Vec<InvUnit>), String> {
+    ss_rs_ng::on_engine_stack(move || read_units(&o)).and_then(|r| r)
+}
+
+type Inv = Option<Result<Vec<InvUnit>, String>>;
+
+fn run_with(o: &Options, want_inventory: bool) -> Result<(Trace, Vec<u8>, u32, Inv), String> {
     let name = o.voice.clone().unwrap_or_else(|| "Tom".into());
     let (pack, voice, be) = match &o.speech {
         Some(dir) => {
@@ -531,7 +660,7 @@ pub fn run(o: &Options) -> Result<(Trace, Vec<u8>, u32), String> {
     let vf = ss_rs_ng::voicefont(voice);
     let stem = vf.rsplit('/').next().unwrap_or(&vf).trim_end_matches(".dll").to_string();
     let out = Rc::new(RefCell::new(Rec::default()));
-    let probe = Recorder { vf: stem.clone(), base: 0, pref: 0, out: out.clone() };
+    let probe = Recorder { vf: stem.clone(), base: 0, pref: 0, out: out.clone(), want_inventory };
     let mut eng = ss_rs_ng::open_with(pack, be, voice, &[stem.clone()], Some(Box::new(probe)))?;
     let text = ss_rs_ng::encode(o.text.as_bytes(), voice.codepage);
     let vol = ss_rs_ng::engine_volume(o.volume.unwrap_or(ss_rs_ng::DEFAULT_VOLUME));
@@ -575,7 +704,7 @@ pub fn run(o: &Options) -> Result<(Trace, Vec<u8>, u32), String> {
         phrases: rec.phrases,
         notes,
     };
-    Ok((trace, pcm, rate))
+    Ok((trace, pcm, rate, rec.inventory))
 }
 
 /// `run` on a thread with the engine's stack.
